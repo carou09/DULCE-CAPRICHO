@@ -21,7 +21,7 @@ h1,h2,h3,p { overflow-wrap:anywhere; }
 
 /* Acceso */
 .login-header { padding:28px 20px 8px; text-align:center; }
-.login-header img { width:min(210px, 65vw); height:auto; object-fit:contain; }
+.login-header img { width:min(420px, 88vw); height:auto; object-fit:contain; }
 .login-header p { margin:4px 0 0; color:var(--rose-dark); font-size:.68rem; font-weight:600; letter-spacing:.22em; }
 .login-content { min-height:calc(100vh - 220px); display:grid; place-items:center; padding:25px 20px 70px; background:radial-gradient(circle at 50% 20%,#fff 0,var(--paper) 48%,var(--blush) 100%); }
 .login-container { width:100%; display:flex; justify-content:center; }
