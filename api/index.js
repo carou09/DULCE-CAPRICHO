@@ -3,11 +3,11 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import PDFDocument from 'pdfkit';
 
-const CANONICAL_HOST = process.env.CANONICAL_HOST || 'admin-ugaldes-cakeshop.ugaldeassociation.com';
-const SITE_TITLE = "Ugalde's Cake Shop | Portal Administrativo";
+const CANONICAL_HOST = process.env.CANONICAL_HOST || 'admin-dulce-capricho.ugaldegroup.com';
+const SITE_TITLE = "Dulce Capricho | Portal Administrativo";
 const SITE_DESCRIPTION = 'Gestión de clientes, pedidos, pasteles, postres y pagos.';
 const SITE_URL = `https://${CANONICAL_HOST}/`;
-const SOCIAL_IMAGE_URL = `https://${CANONICAL_HOST}/img/og-portal-administrativo.png`;
+const SOCIAL_IMAGE_URL = `https://${CANONICAL_HOST}/img/sello-etiqueta-frambuesa.png`;
 let pool;
 let snapshotSchemaPromise;
 let portalSchemaPromise;
@@ -331,11 +331,11 @@ function safeAdminReturn(value,fallback='/admin/') {
 
 function layout(title, content, admin = false, unreadCount = 0) {
   const nav = admin
-    ? `<aside id="admin-sidebar" class="app-header"><a class="admin-brand" href="/admin/"><img src="/img/LOGO.png" alt="Logo Ugalde's Cake Shop"><span><strong>UGALDE'S CAKE SHOP</strong><small>PORTAL ADMINISTRATIVO</small></span></a><nav class="nav-tabs" aria-label="Secciones administrativas"><a href="/admin/notificaciones.php" class="tab-link" data-section="notificaciones">Notificaciones ${unreadCount ? `<span class="notification-badge">${unreadCount}</span>` : ''}</a><a href="/admin/" class="tab-link" data-section="resumen">Dashboard</a><a href="/admin/clientes.php" class="tab-link" data-section="clientes">Clientes</a><a href="/admin/pedidos.php" class="tab-link" data-section="pedidos">Pedidos</a><a href="/admin/pagos.php" class="tab-link" data-section="pagos">Pagos</a><a href="/admin/invitaciones.php" class="tab-link" data-section="invitaciones">Pasteles &amp; Postres</a><a href="/admin/descuentos.php" class="tab-link" data-section="descuentos">Descuentos</a><a href="/admin/finanzas.php" class="tab-link" data-section="finanzas">Finanzas</a><a href="/admin/administracion.php" class="tab-link" data-section="administracion">Administración</a><a href="/admin/logout.php" class="tab-link btn-logout">Cerrar sesión</a></nav></aside><button type="button" class="sidebar-toggle" aria-controls="admin-sidebar" aria-label="Cerrar menú" aria-expanded="true"><span class="hamburger-icon" aria-hidden="true"><i></i><i></i><i></i></span></button>`
-    : `<header class="login-header"><img src="/img/LOGO.png" alt="Logo Ugalde's Cake Shop"><p>PORTAL ADMINISTRATIVO</p></header>`;
+    ? `<aside id="admin-sidebar" class="app-header"><a class="admin-brand" href="/admin/"><img src="/img/sello-etiqueta-frambuesa.png" alt="Logo Dulce Capricho"><span><strong>DULCE CAPRICHO</strong><small>PORTAL ADMINISTRATIVO</small></span></a><nav class="nav-tabs" aria-label="Secciones administrativas"><a href="/admin/notificaciones.php" class="tab-link" data-section="notificaciones">Notificaciones ${unreadCount ? `<span class="notification-badge">${unreadCount}</span>` : ''}</a><a href="/admin/" class="tab-link" data-section="resumen">Dashboard</a><a href="/admin/clientes.php" class="tab-link" data-section="clientes">Clientes</a><a href="/admin/pedidos.php" class="tab-link" data-section="pedidos">Pedidos</a><a href="/admin/pagos.php" class="tab-link" data-section="pagos">Pagos</a><a href="/admin/invitaciones.php" class="tab-link" data-section="invitaciones">Pasteles &amp; Postres</a><a href="/admin/descuentos.php" class="tab-link" data-section="descuentos">Descuentos</a><a href="/admin/finanzas.php" class="tab-link" data-section="finanzas">Finanzas</a><a href="/admin/administracion.php" class="tab-link" data-section="administracion">Administración</a><a href="/admin/logout.php" class="tab-link btn-logout">Cerrar sesión</a></nav></aside><button type="button" class="sidebar-toggle" aria-controls="admin-sidebar" aria-label="Cerrar menú" aria-expanded="true"><span class="hamburger-icon" aria-hidden="true"><i></i><i></i><i></i></span></button>`
+    : `<header class="login-header"><img src="/img/dulce-capricho-vertical.png" alt="Logo Dulce Capricho"><p>PORTAL ADMINISTRATIVO</p></header>`;
   const sidebarInit = admin ? `<script>try{const saved=localStorage.getItem('ugalde_sidebar');if(saved==='closed'||(!saved&&matchMedia('(max-width:900px)').matches))document.documentElement.classList.add('sidebar-collapsed')}catch{}</script><script src="/editable-tables.js" defer></script>` : '';
   const activeScript = admin ? `<script>(()=>{const p=location.pathname;let s='resumen';if(p.includes('cliente'))s='clientes';else if(p.includes('pago'))s='pagos';else if(p.includes('pedido'))s='pedidos';else if(p.includes('invitacion'))s='invitaciones';else if(p.includes('descuento'))s='descuentos';else if(p.includes('notificacion'))s='notificaciones';else if(p.includes('finanza'))s='finanzas';else if(p.includes('administracion'))s='administracion';const a=document.querySelector('[data-section="'+s+'"]');if(a){a.classList.add('active');a.setAttribute('aria-current','page')}const root=document.documentElement,toggle=document.querySelector('.sidebar-toggle');const sync=()=>{const closed=root.classList.contains('sidebar-collapsed');toggle.setAttribute('aria-expanded',String(!closed));toggle.setAttribute('aria-label',closed?'Abrir menú':'Cerrar menú')};toggle?.addEventListener('click',()=>{root.classList.toggle('sidebar-collapsed');try{localStorage.setItem('ugalde_sidebar',root.classList.contains('sidebar-collapsed')?'closed':'open')}catch{}sync()});sync()})();</script>` : '';
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${SITE_TITLE}</title><meta name="description" content="${SITE_DESCRIPTION}"><meta property="og:type" content="website"><meta property="og:locale" content="es_MX"><meta property="og:site_name" content="Ugalde's Cake Shop"><meta property="og:title" content="${SITE_TITLE}"><meta property="og:description" content="${SITE_DESCRIPTION}"><meta property="og:url" content="${SITE_URL}"><meta property="og:image" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:url" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:secure_url" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1664"><meta property="og:image:height" content="935"><meta property="og:image:alt" content="Ugalde's Cake Shop | Portal Administrativo"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${SITE_TITLE}"><meta name="twitter:description" content="${SITE_DESCRIPTION}"><meta name="twitter:image" content="${SOCIAL_IMAGE_URL}"><meta name="twitter:image:alt" content="Ugalde's Cake Shop | Portal Administrativo"><link rel="icon" type="image/png" sizes="64x64" href="/img/FAVICON-64.png"><link rel="icon" type="image/png" sizes="32x32" href="/img/FAVICON-32.png"><link rel="apple-touch-icon" href="/img/favicon-180.png">${sidebarInit}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body class="${admin ? 'admin-shell' : ''}">${nav}<main class="${admin ? 'app-content' : 'login-content'}">${content}</main><footer class="admin-footer"><p>© ${new Date().getFullYear()} Ugalde's Cake Shop · Acceso privado.</p></footer>${activeScript}</body></html>`;
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${SITE_TITLE}</title><meta name="description" content="${SITE_DESCRIPTION}"><meta property="og:type" content="website"><meta property="og:locale" content="es_MX"><meta property="og:site_name" content="Dulce Capricho"><meta property="og:title" content="${SITE_TITLE}"><meta property="og:description" content="${SITE_DESCRIPTION}"><meta property="og:url" content="${SITE_URL}"><meta property="og:image" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:url" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:secure_url" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="1200"><meta property="og:image:alt" content="Dulce Capricho | Portal Administrativo"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${SITE_TITLE}"><meta name="twitter:description" content="${SITE_DESCRIPTION}"><meta name="twitter:image" content="${SOCIAL_IMAGE_URL}"><meta name="twitter:image:alt" content="Dulce Capricho | Portal Administrativo"><link rel="icon" type="image/x-icon" href="/img/favicon.ico"><link rel="apple-touch-icon" href="/img/sello-etiqueta-frambuesa.png">${sidebarInit}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body class="${admin ? 'admin-shell' : ''}">${nav}<main class="${admin ? 'app-content' : 'login-content'}">${content}</main><footer class="admin-footer"><p>© ${new Date().getFullYear()} Dulce Capricho · Acceso privado.</p></footer>${activeScript}</body></html>`;
 }
 
 function requireAdmin(req, res) {
@@ -354,7 +354,7 @@ async function login(req, res) {
     if (valid) return redirect(res, '/admin/', { 'Set-Cookie':sessionCookie(form.get('username')) });
     error = 'Usuario o contraseña incorrectos.';
   }
-  html(res, layout('Acceso administrativo', `<div class="login-container"><div class="card login-card"><p class="eyebrow">ACCESO PRIVADO</p><h2>UGALDE'S CAKE SHOP</h2><p class="login-copy">Ingresa tus credenciales para acceder.</p>${error ? `<p class="error">${error}</p>` : ''}<form method="POST"><label>Usuario<input name="username" placeholder="Tu usuario" autocomplete="username" required></label><label>Contraseña<input name="password" type="password" placeholder="Tu contraseña" autocomplete="current-password" required></label><button class="btn btn-primary">Iniciar sesión</button></form></div></div>`));
+  html(res, layout('Acceso administrativo', `<div class="login-container"><div class="card login-card"><p class="eyebrow">ACCESO PRIVADO</p><h2>DULCE CAPRICHO</h2><p class="login-copy">Ingresa tus credenciales para acceder.</p>${error ? `<p class="error">${error}</p>` : ''}<form method="POST"><label>Usuario<input name="username" placeholder="Tu usuario" autocomplete="username" required></label><label>Contraseña<input name="password" type="password" placeholder="Tu contraseña" autocomplete="current-password" required></label><button class="btn btn-primary">Iniciar sesión</button></form></div></div>`));
 }
 
 async function verifyCurrentPassword(username,password) {
@@ -1096,7 +1096,7 @@ async function financesPage(req,res,url,current) {
 function renderFinancialPdfDocument(doc,data,periodLabel) {
   const rose='#b85d67',roseSoft='#fff7f5',ink='#292323',muted='#756968',gold='#d69a4a';
   const width=doc.page.width,height=doc.page.height,margin=48,contentWidth=width-margin*2;
-  const regular=`${process.cwd()}/fonts/DMSans-Regular.ttf`,bold=`${process.cwd()}/fonts/DMSans-Bold.ttf`,logo=`${process.cwd()}/img/LOGO SIN FONDO.png`;
+  const regular=`${process.cwd()}/fonts/DMSans-Regular.ttf`,bold=`${process.cwd()}/fonts/DMSans-Bold.ttf`,logo=`${process.cwd()}/img/dulce-capricho-vertical.png`;
   doc.registerFont('DM Sans Finance',regular).registerFont('DM Sans Finance Bold',bold);
   const decorate=()=>{doc.rect(8,8,width-16,height-16).fill('#f4d3d2');doc.rect(13,13,width-26,height-26).fill('#fffdfc');doc.rect(20,20,width-40,height-40).lineWidth(.65).strokeColor(gold).stroke();};
   const footer=()=>{doc.font('DM Sans Finance').fontSize(8.8).fillColor(ink).text('(81) 2616 8533 · ugalde.designs@gmail.com',margin,height-58,{width:contentWidth,align:'center'});};
@@ -1147,7 +1147,7 @@ async function writeFinancialPdf(res,url) {
   const label=annual?`Año ${year}`:new Date(`${month}-15T12:00:00`).toLocaleDateString('es-MX',{month:'long',year:'numeric'});
   const filename=`Resumen financiero - ${label}.pdf`,ascii=filename.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\x20-\x7E]/g,'');
   res.statusCode=200;res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition',`attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
-  const doc=new PDFDocument({size:'A4',margin:0,info:{Title:`Resumen financiero ${label}`,Author:"Ugalde's Cake Shop"}});doc.pipe(res);renderFinancialPdfDocument(doc,data,label);doc.end();
+  const doc=new PDFDocument({size:'A4',margin:0,info:{Title:`Resumen financiero ${label}`,Author:"Dulce Capricho"}});doc.pipe(res);renderFinancialPdfDocument(doc,data,label);doc.end();
 }
 
 function renderOrderPdfDocument(doc, order) {
@@ -1169,7 +1169,7 @@ function renderOrderPdfDocument(doc, order) {
     const months = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
     return `${String(date.getDate()).padStart(2,'0')}/${months[date.getMonth()]}/${String(date.getFullYear()).slice(-2)}`;
   };
-  const logoPath = `${process.cwd()}/img/LOGO SIN FONDO.png`;
+  const logoPath = `${process.cwd()}/img/dulce-capricho-vertical.png`;
   const regularFontPath = `${process.cwd()}/fonts/DMSans-Regular.ttf`;
   const boldFontPath = `${process.cwd()}/fonts/DMSans-Bold.ttf`;
   doc.registerFont('DM Sans',regularFontPath).registerFont('DM Sans Bold',boldFontPath);
@@ -1345,7 +1345,7 @@ function renderPaymentsPdfDocument(doc, order) {
   const contentWidth=pageWidth-margin*2;
   const regularFontPath = `${process.cwd()}/fonts/DMSans-Regular.ttf`;
   const boldFontPath = `${process.cwd()}/fonts/DMSans-Bold.ttf`;
-  const logoPath = `${process.cwd()}/img/LOGO SIN FONDO.png`;
+  const logoPath = `${process.cwd()}/img/dulce-capricho-vertical.png`;
   const amount = value => `$${Number(value || 0).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
   const shortDate = value => value ? new Intl.DateTimeFormat('es-MX',{timeZone:'America/Mexico_City',day:'2-digit',month:'2-digit',year:'2-digit'}).format(new Date(value)) : 'SIN FECHA';
   const eventDate = value => {
@@ -1483,7 +1483,7 @@ function writePdf(res, order, paymentsOnly = false) {
   res.statusCode=200;
   res.setHeader('Content-Type','application/pdf');
   res.setHeader('Content-Disposition',`attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
-  const doc = new PDFDocument({ size:'A4', margin:0, info:{Title:`${paymentsOnly?'Desglose de pagos':`Contratación de servicio - Pedido`} ${order.id}`,Author:"Ugalde's Cake Shop"} });
+  const doc = new PDFDocument({ size:'A4', margin:0, info:{Title:`${paymentsOnly?'Desglose de pagos':`Contratación de servicio - Pedido`} ${order.id}`,Author:"Dulce Capricho"} });
   doc.pipe(res);
   if (paymentsOnly) renderPaymentsPdfDocument(doc,order);
   else renderOrderPdfDocument(doc,order);

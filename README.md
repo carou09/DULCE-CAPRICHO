@@ -1,4 +1,4 @@
-# Ugalde's Cake Shop — Portal Administrativo
+# Dulce Capricho — Portal Administrativo
 
 Portal privado para administrar clientes, pedidos, pagos, descuentos, finanzas y el catálogo de **Pasteles & Postres**.
 
