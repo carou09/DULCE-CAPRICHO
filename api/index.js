@@ -1151,13 +1151,13 @@ async function writeFinancialPdf(res,url) {
 }
 
 function renderOrderPdfDocument(doc, order) {
-  const rose = '#c66f78';
-  const roseDark = '#ae5963';
-  const blush = '#f7dfe1';
-  const blushSoft = '#fff7f6';
-  const gold = '#c89552';
-  const ink = '#292323';
-  const muted = '#776b69';
+  const rose = '#C2285A';
+  const roseDark = '#C2285A';
+  const blush = '#FBE3E8';
+  const blushSoft = '#FBE3E8';
+  const gold = '#EE8CA3';
+  const ink = '#4B2A31';
+  const muted = '#4B2A31';
   const pageWidth = doc.page.width;
   const pageHeight = doc.page.height;
   const margin = 45;
@@ -1175,10 +1175,10 @@ function renderOrderPdfDocument(doc, order) {
   doc.registerFont('DM Sans',regularFontPath).registerFont('DM Sans Bold',boldFontPath);
 
   const decoratePage = () => {
-    doc.rect(8,8,pageWidth-16,pageHeight-16).fill('#f4d3d2');
-    doc.rect(13,13,pageWidth-26,pageHeight-26).fill('#fffdfc');
+    doc.rect(8,8,pageWidth-16,pageHeight-16).fill('#FBE3E8');
+    doc.rect(13,13,pageWidth-26,pageHeight-26).fill('#FFF6F2');
     doc.lineWidth(.8).strokeColor(gold).rect(20,20,pageWidth-40,pageHeight-40).stroke();
-    doc.lineWidth(.35).strokeColor('#e9b4b6').rect(25,25,pageWidth-50,pageHeight-50).stroke();
+    doc.lineWidth(.35).strokeColor('#EE8CA3').rect(25,25,pageWidth-50,pageHeight-50).stroke();
   };
   const footer = () => {
     const footerWidth=300;
@@ -1191,8 +1191,8 @@ function renderOrderPdfDocument(doc, order) {
     const bannerWidth=contentWidth-68;
     const bannerHeight=27;
     doc.roundedRect(bannerX,y,bannerWidth,bannerHeight,7).fill(roseDark);
-    doc.roundedRect(bannerX,y,bannerWidth,bannerHeight,7).strokeColor('#984b55').lineWidth(.65).stroke();
-    doc.font('Times-Bold').fontSize(11.6).fillColor('#ffffff').text(title,bannerX+24,y+7.9,{width:bannerWidth-48,align:'center',characterSpacing:1.15});
+    doc.roundedRect(bannerX,y,bannerWidth,bannerHeight,7).strokeColor('#C2285A').lineWidth(.65).stroke();
+    doc.font('Times-Bold').fontSize(11.6).fillColor('#FFF6F2').text(title,bannerX+24,y+7.9,{width:bannerWidth-48,align:'center',characterSpacing:1.15});
   };
   const continuationPage = title => {
     doc.addPage({size:'A4',margin:0});
@@ -1206,7 +1206,7 @@ function renderOrderPdfDocument(doc, order) {
   doc.image(logoPath,43,67,{fit:[182,182],align:'center',valign:'center'});
   const titleX=231;
   doc.font('Times-Roman').fontSize(31).fillColor(roseDark).text('CONTRATACIÓN',titleX,58,{width:318,align:'center',characterSpacing:2.5});
-  doc.font('Times-Italic').fontSize(29).fillColor(gold).text('de servicio',titleX+31,91,{width:257,align:'center'});
+  doc.font('Times-Italic').fontSize(29).fillColor(ink).text('de servicio',titleX+31,91,{width:257,align:'center'});
 
   const infoX=248;
   const infoWidth=pageWidth-infoX-43;
@@ -1233,7 +1233,7 @@ function renderOrderPdfDocument(doc, order) {
   leftDetails.forEach((row,index)=>infoCard(infoX,145+index*39,infoLeftWidth,row[0],row[1]));
   rightDetails.forEach((row,index)=>infoCard(infoX+infoLeftWidth+infoGap,145+index*39,infoRightWidth,row[0],row[1]));
 
-  sectionBanner('DESCRIPCIÓN DE LA INVITACIÓN',292);
+  sectionBanner('DESCRIPCIÓN DEL PEDIDO',292);
   const rawDescription=String(order.caracteristicas || 'Sin descripción registrada.').trim();
   let bullets=rawDescription.split(/\r?\n+/).flatMap(line=>line.includes(' - ')?line.split(/\s+-\s+/):[line]).map(line=>line.replace(/^[\s•*-]+/u,'').trim()).filter(Boolean);
   if (!bullets.length) bullets=['Sin descripción registrada'];
@@ -1244,7 +1244,7 @@ function renderOrderPdfDocument(doc, order) {
   const featurePages=[];
   for(let index=0;index<bullets.length;index+=10)featurePages.push(bullets.slice(index,index+10));
   featurePages.forEach((items,pageIndex)=>{
-    if(pageIndex>0)continuationPage('DESCRIPCIÓN DE LA INVITACIÓN');
+    if(pageIndex>0)continuationPage('DESCRIPCIÓN DEL PEDIDO');
     const startY=pageIndex===0?327:137;
     const split=Math.ceil(items.length/2);
     const columns=[items.slice(0,split),items.slice(split)];
@@ -1254,7 +1254,7 @@ function renderOrderPdfDocument(doc, order) {
     }));
     const columnHeights=measurements.map(column=>column.reduce((sum,row)=>sum+row.rowHeight,0));
     const cardHeight=Math.max(48,...columnHeights)+18;
-    doc.roundedRect(featureCardX,startY,featureCardWidth,cardHeight,10).fill('#fff9f7').strokeColor('#e8bfc0').lineWidth(.75).stroke();
+    doc.roundedRect(featureCardX,startY,featureCardWidth,cardHeight,10).fill('#FFF6F2').strokeColor('#EE8CA3').lineWidth(.75).stroke();
     doc.roundedRect(featureCardX,startY,5,cardHeight,2.5).fill(rose);
     measurements.forEach((column,columnIndex)=>{
       const x=featureCardX+21+columnIndex*(featureColumnWidth+featureGap);
@@ -1262,7 +1262,7 @@ function renderOrderPdfDocument(doc, order) {
       column.forEach(row=>{
         const centerY=y+row.rowHeight/2;
         doc.circle(x+6,centerY,5.4).fill(rose);
-        doc.save().strokeColor('#ffffff').lineWidth(.9).moveTo(x+3.8,centerY).lineTo(x+5.4,centerY+1.7).lineTo(x+8.7,centerY-2.4).stroke().restore();
+        doc.save().strokeColor('#FFF6F2').lineWidth(.9).moveTo(x+3.8,centerY).lineTo(x+5.4,centerY+1.7).lineTo(x+8.7,centerY-2.4).stroke().restore();
         doc.font('DM Sans').fontSize(7.9).fillColor(ink).text(row.text,x+18,y+(row.rowHeight-row.height)/2,{width:featureColumnWidth-27,height:row.height+2,lineGap:1.2,characterSpacing:.2});
         y+=row.rowHeight;
       });
@@ -1288,7 +1288,7 @@ function renderOrderPdfDocument(doc, order) {
     doc.roundedRect(margin+14,serviceY,contentWidth-28,serviceHeight,9).fill(blushSoft).strokeColor(gold).lineWidth(.65).stroke();
     doc.circle(margin+38,serviceY+serviceHeight/2,14).fill(rose);
     const starX=margin+38,starY=serviceY+serviceHeight/2;
-    doc.save().fillColor('#ffffff').moveTo(starX,starY-8);
+    doc.save().fillColor('#FFF6F2').moveTo(starX,starY-8);
     for (let point=1;point<10;point++) {
       const angle=-Math.PI/2+point*Math.PI/5;
       const radius=point%2 ? 3.3 : 8;
@@ -1300,7 +1300,7 @@ function renderOrderPdfDocument(doc, order) {
 
   let financeY=serviceY+serviceHeight+18;
   if(notesText){
-    doc.roundedRect(margin+14,financeY,contentWidth-28,notesHeight,9).fill('#fffaf8').strokeColor(rose).lineWidth(.85).stroke();
+    doc.roundedRect(margin+14,financeY,contentWidth-28,notesHeight,9).fill('#FFF6F2').strokeColor(rose).lineWidth(.85).stroke();
     doc.font('DM Sans Bold').fontSize(8.2).fillColor(roseDark).text('NOTAS DEL PEDIDO',margin+30,financeY+10,{width:120,characterSpacing:.75});
     doc.font('DM Sans').fontSize(8.4).fillColor(ink).text(notesText,margin+145,financeY+9,{width:contentWidth-177,height:notesHeight-16,lineGap:2,ellipsis:true});
     financeY+=notesHeight+13;
@@ -1310,8 +1310,8 @@ function renderOrderPdfDocument(doc, order) {
   const financeGap=14;
   const financeWidth=(contentWidth-42-financeGap)/2;
   const financeBlock=(x,label,value,kind)=>{
-    doc.roundedRect(x,financeY,financeWidth,74,11).fill(blushSoft).strokeColor('#edcdb8').lineWidth(.65).stroke();
-    doc.circle(x+34,financeY+37,20).fill(blush).strokeColor('#ffffff').lineWidth(1.5).stroke();
+    doc.roundedRect(x,financeY,financeWidth,74,11).fill(blushSoft).strokeColor('#EE8CA3').lineWidth(.65).stroke();
+    doc.circle(x+34,financeY+37,20).fill(blush).strokeColor('#FFF6F2').lineWidth(1.5).stroke();
     if (kind==='price') {
       doc.font('DM Sans Bold').fontSize(20).fillColor(roseDark).text('$',x+20,financeY+24,{width:28,align:'center'});
     } else {
