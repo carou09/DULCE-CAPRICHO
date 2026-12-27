@@ -1169,7 +1169,7 @@ function renderOrderPdfDocument(doc, order) {
     const months = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
     return `${String(date.getDate()).padStart(2,'0')}/${months[date.getMonth()]}/${String(date.getFullYear()).slice(-2)}`;
   };
-  const logoPath = `${process.cwd()}/img/dulce-capricho-vertical.png`;
+  const logoPath = `${process.cwd()}/img/sello-etiqueta-frambuesa.png`;
   const regularFontPath = `${process.cwd()}/fonts/DMSans-Regular.ttf`;
   const boldFontPath = `${process.cwd()}/fonts/DMSans-Bold.ttf`;
   doc.registerFont('DM Sans',regularFontPath).registerFont('DM Sans Bold',boldFontPath);
