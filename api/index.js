@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import mysql from 'mysql2/promise';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
@@ -8,6 +9,7 @@ const SITE_TITLE = "Dulce Capricho | Portal Administrativo";
 const SITE_DESCRIPTION = 'Gestión de clientes, pedidos, pasteles, postres y pagos.';
 const SITE_URL = `https://${CANONICAL_HOST}/`;
 const SOCIAL_IMAGE_URL = `https://${CANONICAL_HOST}/img/sello-etiqueta-frambuesa.png`;
+const accessContext = new AsyncLocalStorage();
 let pool;
 let snapshotSchemaPromise;
 let portalSchemaPromise;
@@ -120,6 +122,20 @@ async function ensureOrderSnapshotSchema() {
       const [lockRows] = await conn.query("SELECT GET_LOCK('ugalde_order_snapshot_schema',10) acquired");
       locked = Number(lockRows[0]?.acquired) === 1;
       if (!locked) throw new Error('No fue posible bloquear la migración de pedidos');
+      if (!existing.has('rol')) {
+        await conn.query("ALTER TABLE administradores ADD COLUMN rol ENUM('administrador','manager','empleado') NULL");
+      }
+      await conn.query(`UPDATE administradores SET rol=CASE
+        WHEN LOWER(username)='admin_principal' THEN 'administrador'
+        WHEN LOWER(username) IN ('admin_valeria','admin_carolina') THEN 'manager'
+        ELSE 'empleado' END WHERE rol IS NULL`);
+      const [clientColumns] = await conn.query("SHOW COLUMNS FROM clientes LIKE 'apellidos'");
+      if (!clientColumns.length) await conn.query("ALTER TABLE clientes ADD COLUMN apellidos VARCHAR(100) NULL");
+      await conn.query(`CREATE TABLE IF NOT EXISTS cotizaciones (
+        id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        datos LONGTEXT NOT NULL,
+        creada TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB`);
       const [serviceColumns]=await conn.query('SHOW COLUMNS FROM `servicios_adicionales`');
       if(!new Set(serviceColumns.map(column=>column.Field)).has('descripcion'))await conn.query('ALTER TABLE `servicios_adicionales` ADD COLUMN `descripcion` TEXT NULL AFTER `precio`');
       const requiredColumns = {
@@ -268,6 +284,28 @@ async function ensurePortalSchema() {
         }catch(error){await conn.rollback();throw error;}
       }
       const [notificationOrderColumn]=await conn.query("SHOW COLUMNS FROM `notificaciones` LIKE 'pedido_id'");
+      const initialAccounts = [
+        ['Admin_principal','administrador',process.env.PORTAL_INITIAL_PRINCIPAL_PASSWORD],
+        ['Admin_Valeria','manager',process.env.PORTAL_INITIAL_VALERIA_PASSWORD],
+        ['Admin_Carolina','manager',process.env.PORTAL_INITIAL_CAROLINA_PASSWORD]
+      ];
+      const [seeded] = await conn.query("SELECT clave FROM configuracion_portal WHERE clave='migration_portal_roles_credentials_v1'");
+      if (!seeded.length && initialAccounts.every(([, , password])=>password?.length>=8)) {
+        await conn.beginTransaction();
+        try {
+          for (const [username,role,password] of initialAccounts) {
+            const hash = await bcrypt.hash(password,12);
+            await conn.execute(`INSERT INTO administradores(username,password,activo,rol) VALUES(?,?,1,?)
+              ON DUPLICATE KEY UPDATE username=VALUES(username),password=VALUES(password),activo=1,rol=VALUES(rol)`,[username,hash,role]);
+          }
+          await conn.query("INSERT INTO configuracion_portal(clave,valor) VALUES('migration_portal_roles_credentials_v1','completed')");
+          await conn.commit();
+        } catch (error) {
+          await conn.rollback();
+          throw error;
+        }
+      }
+      await conn.query("UPDATE administradores SET rol='administrador' WHERE rol IS NULL AND LOWER(username)='admin_principal'");
       if(!notificationOrderColumn.length)await conn.query("ALTER TABLE `notificaciones` ADD COLUMN `pedido_id` INT UNSIGNED NULL AFTER `id`, ADD COLUMN `tipo` VARCHAR(40) NULL AFTER `pedido_id`");
       const [notificationOrderIndex]=await conn.query("SHOW INDEX FROM `notificaciones` WHERE Key_name='uq_notificaciones_pedido_tipo'");
       if(!notificationOrderIndex.length)await conn.query("ALTER TABLE `notificaciones` ADD UNIQUE INDEX `uq_notificaciones_pedido_tipo` (`pedido_id`,`tipo`)");
@@ -299,6 +337,7 @@ const SECTION_DEFINITIONS={
   notificaciones:{label:'Notificaciones',path:'/admin/notificaciones.php'},
   dashboard:{label:'Dashboard',path:'/admin/'},
   clientes:{label:'Clientes',path:'/admin/clientes.php'},
+  cotizaciones:{label:'Cotizaciones',path:'/admin/cotizaciones.php'},
   pedidos:{label:'Pedidos',path:'/admin/pedidos.php'},
   pagos:{label:'Pagos',path:'/admin/pagos.php'},
   invitaciones:{label:'Pasteles &amp; Postres',path:'/admin/invitaciones.php'},
@@ -309,6 +348,7 @@ const SECTION_DEFINITIONS={
 function sectionForPage(page) {
   if(!page)return 'dashboard';
   if(page.includes('notificacion')||page==='marcar_leidas.php')return 'notificaciones';
+  if(page==='cotizaciones.php')return 'cotizaciones';
   if(page.includes('cliente'))return 'clientes';
   if(page.includes('pedido'))return 'pedidos';
   if(page.includes('pago'))return 'pagos';
@@ -318,23 +358,19 @@ function sectionForPage(page) {
   if(page.includes('administracion'))return 'administracion';
   return null;
 }
-async function sectionIsUnlocked(req,section,user) {
-  const lock=await one('SELECT activo FROM bloqueos_seccion WHERE seccion=?',[section]);
-  if(!lock||!Number(lock.activo))return true;
-  const data=verifySignedCookie(req,`ugalde_unlock_${section}`);
-  return data?.user===user&&data?.section===section;
-}
-function safeAdminReturn(value,fallback='/admin/') {
-  const target=String(value||'');
-  return target.startsWith('/admin/')&&!target.startsWith('//')?target:fallback;
+function canAccess(role, section) {
+  if (!Object.hasOwn(SECTION_DEFINITIONS, section)) return false;
+  if (role === 'administrador') return true;
+  if (role === 'manager') return !['finanzas','administracion'].includes(section);
+  return ['notificaciones','dashboard','clientes','pedidos','pagos'].includes(section);
 }
 
 function layout(title, content, admin = false, unreadCount = 0) {
   const nav = admin
-    ? `<aside id="admin-sidebar" class="app-header"><a class="admin-brand" href="/admin/"><img src="/img/sello-etiqueta-frambuesa.png" alt="Logo Dulce Capricho"><span><strong>DULCE CAPRICHO</strong><small>PORTAL ADMINISTRATIVO</small></span></a><nav class="nav-tabs" aria-label="Secciones administrativas"><a href="/admin/notificaciones.php" class="tab-link" data-section="notificaciones">Notificaciones ${unreadCount ? `<span class="notification-badge">${unreadCount}</span>` : ''}</a><a href="/admin/" class="tab-link" data-section="resumen">Dashboard</a><a href="/admin/clientes.php" class="tab-link" data-section="clientes">Clientes</a><a href="/admin/pedidos.php" class="tab-link" data-section="pedidos">Pedidos</a><a href="/admin/pagos.php" class="tab-link" data-section="pagos">Pagos</a><a href="/admin/invitaciones.php" class="tab-link" data-section="invitaciones">Pasteles &amp; Postres</a><a href="/admin/descuentos.php" class="tab-link" data-section="descuentos">Descuentos</a><a href="/admin/finanzas.php" class="tab-link" data-section="finanzas">Finanzas</a><a href="/admin/administracion.php" class="tab-link" data-section="administracion">Administración</a><a href="/admin/logout.php" class="tab-link btn-logout">Cerrar sesión</a></nav></aside><button type="button" class="sidebar-toggle" aria-controls="admin-sidebar" aria-label="Cerrar menú" aria-expanded="true"><span class="hamburger-icon" aria-hidden="true"><i></i><i></i><i></i></span></button>`
+    ? `<aside id="admin-sidebar" class="app-header"><a class="admin-brand" href="/admin/"><img src="/img/sello-etiqueta-frambuesa.png" alt="Logo Dulce Capricho"><span><strong>DULCE CAPRICHO</strong><small>PORTAL ADMINISTRATIVO</small></span></a><nav class="nav-tabs" aria-label="Secciones administrativas">${Object.entries(SECTION_DEFINITIONS).filter(([key])=>canAccess(accessContext.getStore(),key)).map(([key,section])=>`<a href="${section.path}" class="tab-link" data-section="${key==='dashboard'?'resumen':key}">${section.label}${key==='notificaciones'&&unreadCount?` <span class="notification-badge">${unreadCount}</span>`:''}</a>`).join('')}<a href="/admin/logout.php" class="tab-link btn-logout">Cerrar sesión</a></nav></aside><button type="button" class="sidebar-toggle" aria-controls="admin-sidebar" aria-label="Cerrar menú" aria-expanded="true"><span class="hamburger-icon" aria-hidden="true"><i></i><i></i><i></i></span></button>`
     : `<header class="login-header"><img src="/img/dulce-capricho-horizontal-pasteleria.png" alt="Dulce Capricho Pastelería"><p>PORTAL ADMINISTRATIVO</p></header>`;
   const sidebarInit = admin ? `<script>try{const saved=localStorage.getItem('ugalde_sidebar');if(saved==='closed'||(!saved&&matchMedia('(max-width:900px)').matches))document.documentElement.classList.add('sidebar-collapsed')}catch{}</script><script src="/editable-tables.js" defer></script>` : '';
-  const activeScript = admin ? `<script>(()=>{const p=location.pathname;let s='resumen';if(p.includes('cliente'))s='clientes';else if(p.includes('pago'))s='pagos';else if(p.includes('pedido'))s='pedidos';else if(p.includes('invitacion'))s='invitaciones';else if(p.includes('descuento'))s='descuentos';else if(p.includes('notificacion'))s='notificaciones';else if(p.includes('finanza'))s='finanzas';else if(p.includes('administracion'))s='administracion';const a=document.querySelector('[data-section="'+s+'"]');if(a){a.classList.add('active');a.setAttribute('aria-current','page')}const root=document.documentElement,toggle=document.querySelector('.sidebar-toggle');const sync=()=>{const closed=root.classList.contains('sidebar-collapsed');toggle.setAttribute('aria-expanded',String(!closed));toggle.setAttribute('aria-label',closed?'Abrir menú':'Cerrar menú')};toggle?.addEventListener('click',()=>{root.classList.toggle('sidebar-collapsed');try{localStorage.setItem('ugalde_sidebar',root.classList.contains('sidebar-collapsed')?'closed':'open')}catch{}sync()});sync()})();</script>` : '';
+  const activeScript = admin ? `<script>(()=>{const p=location.pathname;let s='resumen';if(p.includes('cotizacion'))s='cotizaciones';else if(p.includes('cliente'))s='clientes';else if(p.includes('pago'))s='pagos';else if(p.includes('pedido'))s='pedidos';else if(p.includes('invitacion'))s='invitaciones';else if(p.includes('descuento'))s='descuentos';else if(p.includes('notificacion'))s='notificaciones';else if(p.includes('finanza'))s='finanzas';else if(p.includes('administracion'))s='administracion';const a=document.querySelector('[data-section="'+s+'"]');if(a){a.classList.add('active');a.setAttribute('aria-current','page')}const root=document.documentElement,toggle=document.querySelector('.sidebar-toggle');const sync=()=>{const closed=root.classList.contains('sidebar-collapsed');toggle.setAttribute('aria-expanded',String(!closed));toggle.setAttribute('aria-label',closed?'Abrir menú':'Cerrar menú')};toggle?.addEventListener('click',()=>{root.classList.toggle('sidebar-collapsed');try{localStorage.setItem('ugalde_sidebar',root.classList.contains('sidebar-collapsed')?'closed':'open')}catch{}sync()});sync()})();</script>` : '';
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${SITE_TITLE}</title><meta name="description" content="${SITE_DESCRIPTION}"><meta property="og:type" content="website"><meta property="og:locale" content="es_MX"><meta property="og:site_name" content="Dulce Capricho"><meta property="og:title" content="${SITE_TITLE}"><meta property="og:description" content="${SITE_DESCRIPTION}"><meta property="og:url" content="${SITE_URL}"><meta property="og:image" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:url" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:secure_url" content="${SOCIAL_IMAGE_URL}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="1200"><meta property="og:image:alt" content="Dulce Capricho | Portal Administrativo"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${SITE_TITLE}"><meta name="twitter:description" content="${SITE_DESCRIPTION}"><meta name="twitter:image" content="${SOCIAL_IMAGE_URL}"><meta name="twitter:image:alt" content="Dulce Capricho | Portal Administrativo"><link rel="icon" type="image/x-icon" href="/img/favicon.ico"><link rel="apple-touch-icon" href="/img/sello-etiqueta-frambuesa.png">${sidebarInit}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Playfair+Display:wght@500;600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css"></head><body class="${admin ? 'admin-shell' : ''}">${nav}<main class="${admin ? 'app-content' : 'login-content'}">${content}</main><footer class="admin-footer"><p>© ${new Date().getFullYear()} Dulce Capricho · Acceso privado.</p></footer>${activeScript}</body></html>`;
 }
 
@@ -362,85 +398,53 @@ async function verifyCurrentPassword(username,password) {
   return Boolean(user&&Number(user.activo)!==0&&await passwordMatches(password,user.password));
 }
 
-async function unlockSectionPage(req,res,url,current) {
-  const section=String(url.searchParams.get('section')||'');
-  const definition=SECTION_DEFINITIONS[section];
-  const returnTo=safeAdminReturn(url.searchParams.get('return'),definition?.path||'/admin/');
-  if(!definition)return redirect(res,'/admin/');
-  let error='';
-  if(req.method==='POST'){
-    const form=await formBody(req);
-    const lock=await one('SELECT password,activo FROM bloqueos_seccion WHERE seccion=?',[section]);
-    if(!lock||!Number(lock.activo))return redirect(res,returnTo);
-    if(await passwordMatches(form.get('password'),lock.password)){
-      return redirect(res,returnTo,{'Set-Cookie':signedCookie(`ugalde_unlock_${section}`,{user:current.user,section},1800)});
-    }
-    error='Contraseña incorrecta para este apartado.';
-  }
-  const content=`<div class="login-container section-unlock"><section class="card login-card"><p class="eyebrow">APARTADO PROTEGIDO</p><h2>${esc(definition.label)}</h2><p class="login-copy">Ingresa la contraseña configurada para acceder a este apartado.</p>${error?`<p class="error">${esc(error)}</p>`:''}<form method="POST"><label>Contraseña del apartado<input type="password" name="password" autocomplete="current-password" required autofocus></label><button class="btn btn-primary">Desbloquear apartado</button><a class="btn btn-secondary" href="/admin/">Cancelar</a></form></section></div>`;
-  html(res,layout(`Desbloquear ${definition.label}`,content,true,await unread()));
-}
-
 async function administrationPage(req,res,url,current) {
-  let error='',success='';
-  if(req.method==='POST'){
-    const form=await formBody(req),action=form.get('action');
-    if(!await verifyAdministratorPassword(form.get('admin_password'))){
-      error='La contraseña de administrador es incorrecta.';
-    } else if(action==='create_user'){
-      const username=String(form.get('username')||'').trim(),password=String(form.get('password')||'');
-      if(!username)error='El nombre de usuario es obligatorio.';
-      else if(await one('SELECT username FROM administradores WHERE LOWER(username)=LOWER(?)',[username]))error='Ya existe un usuario con ese nombre.';
-      else if(!passwordValid(password))error='La contraseña debe tener mínimo 8 caracteres, una mayúscula, una minúscula y un carácter especial.';
-      else { await query('INSERT INTO administradores(username,password,activo) VALUES(?,?,1)',[username,await bcrypt.hash(password,12)]); success='Usuario creado correctamente.'; }
-    } else if(action==='change_password'){
-      const username=String(form.get('username')||''),password=String(form.get('password')||''),confirmation=String(form.get('password_confirmation')||'');
-      const target=await one('SELECT password FROM administradores WHERE username=?',[username]);
-      if(!target)error='El usuario ya no existe.';
-      else if(password!==confirmation)error='Las contraseñas deben ser iguales.';
-      else if(await passwordMatches(password,target.password))error='No puede ser igual que la anterior.';
-      else if(!passwordValid(password))error='La contraseña debe tener mínimo 8 caracteres, una mayúscula, una minúscula y un carácter especial.';
-      else { await query('UPDATE administradores SET password=? WHERE username=?',[await bcrypt.hash(password,12),username]); success='Contraseña actualizada correctamente.'; }
-    } else if(action==='toggle_user'||action==='delete_user'){
-      const username=String(form.get('username')||'');
-      if(username===current.user)error='No puedes eliminar ni desactivar el usuario que está administrando en este momento.';
-      else if(action==='delete_user'){ await query('DELETE FROM administradores WHERE username=?',[username]); success='Usuario eliminado.'; }
-      else { await query('UPDATE administradores SET activo=IF(activo=1,0,1) WHERE username=?',[username]); success='Estado del usuario actualizado.'; }
-    } else if(action==='save_lock'){
-      const section=String(form.get('section')||''),password=String(form.get('section_password')||''),confirmation=String(form.get('section_password_confirmation')||'');
-      if(!SECTION_DEFINITIONS[section])error='Apartado no válido.';
-      else if(password!==confirmation)error='Las contraseñas deben ser iguales.';
-      else if(!passwordValid(password))error='La contraseña del apartado debe tener mínimo 8 caracteres, una mayúscula, una minúscula y un carácter especial.';
-      else { await query(`INSERT INTO bloqueos_seccion(seccion,password,activo,actualizado_por) VALUES(?,?,1,?) ON DUPLICATE KEY UPDATE password=VALUES(password),activo=1,actualizado_por=VALUES(actualizado_por)`,[section,await bcrypt.hash(password,12),current.user]); success=`Protección actualizada para ${SECTION_DEFINITIONS[section].label}.`; }
-    } else if(action==='remove_lock'){
-      const section=String(form.get('section')||'');
-      await query('DELETE FROM bloqueos_seccion WHERE seccion=?',[section]); success='Protección eliminada.';
+  const roles = { administrador:'Administrador', manager:'Manager', empleado:'Empleado' };
+  let error = '';
+  if (req.method === 'POST') {
+    const form = await formBody(req);
+    const username = String(form.get('username') || '').trim();
+    const previous = String(form.get('previous') || '');
+    const role = form.get('role');
+    const password = String(form.get('password') || '');
+    if (!/^[\p{L}\p{N}_.-]{1,100}$/u.test(username)) error = 'Nombre de usuario inválido.';
+    else if (!['manager','empleado'].includes(role)) error = 'Rol inválido.';
+    else if (previous && previous.toLowerCase() === current.user.toLowerCase()) error = 'No puedes modificar tu propia cuenta aquí.';
+    else if ((!previous || password) && password.length < 8) error = 'La contraseña debe tener al menos ocho caracteres.';
+    else {
+      try {
+        if (!previous) {
+          await query('INSERT INTO administradores(username,password,activo,rol) VALUES(?,?,1,?)',[username,await bcrypt.hash(password,12),role]);
+        } else {
+          const active = form.get('active') === '1' ? 1 : 0;
+          const result = password
+            ? await query("UPDATE administradores SET username=?,activo=?,rol=?,password=? WHERE username=? AND rol<>'administrador'",[username,active,role,await bcrypt.hash(password,12),previous])
+            : await query("UPDATE administradores SET username=?,activo=?,rol=? WHERE username=? AND rol<>'administrador'",[username,active,role,previous]);
+          if (!result.affectedRows) error = 'No se encontró una cuenta editable.';
+        }
+        if (!error) return redirect(res,'/admin/administracion.php?guardado=1');
+      } catch (err) {
+        if (err.code !== 'ER_DUP_ENTRY') throw err;
+        error = 'Ya existe un usuario con ese nombre.';
+      }
     }
   }
-  const users=await query('SELECT username,activo,fecha_actualizacion FROM administradores ORDER BY username');
-  const locks=await query('SELECT seccion,activo,fecha_actualizacion FROM bloqueos_seccion');
-  const lockMap=new Map(locks.map(lock=>[lock.seccion,lock]));
-  const userCards=users.map(user=>{
-    const isCurrent=user.username===current.user;
-    if(isCurrent)return `<article class="portal-user-card is-current"><div><h3>${esc(user.username)}</h3><span class="status paid">Activo</span></div><strong class="current-user-label">Usuario en uso</strong></article>`;
-    return `<article class="portal-user-card"><div><h3>${esc(user.username)}</h3><span class="status ${Number(user.activo)?'paid':'pending'}">${Number(user.activo)?'Activo':'Desactivado'}</span></div><div class="movement-buttons"><button type="button" class="btn btn-secondary" data-reveal-movement="user-password-${esc(user.username)}">Cambiar contraseña</button><form method="POST" data-auth-form><input type="hidden" name="action" value="toggle_user"><input type="hidden" name="username" value="${esc(user.username)}"><button class="btn btn-secondary">${Number(user.activo)?'Desactivar usuario':'Activar usuario'}</button></form><form method="POST" data-auth-form><input type="hidden" name="action" value="delete_user"><input type="hidden" name="username" value="${esc(user.username)}"><button class="btn btn-danger">Eliminar usuario</button></form></div><form id="user-password-${esc(user.username)}" method="POST" class="movement-form" data-auth-form hidden><input type="hidden" name="action" value="change_password"><input type="hidden" name="username" value="${esc(user.username)}"><h4>Para realizar el movimiento, favor de llenar los datos solicitados.</h4><label>Nueva contraseña:<input type="password" name="password" placeholder="Escribe la nueva contraseña del usuario..." autocomplete="new-password" required></label><label>Confirmar contraseña:<input type="password" name="password_confirmation" placeholder="Escribe la nueva contraseña del usuario..." autocomplete="new-password" required></label><div class="button-group"><button class="btn btn-primary">Cambiar contraseña</button><button type="button" class="btn btn-secondary" data-close-movement>Cancelar</button></div></form></article>`;
-  }).join('');
-  const lockCards=Object.entries(SECTION_DEFINITIONS).map(([key,definition])=>{const enabled=lockMap.has(key);const passwordForm=`<form id="section-password-${key}" method="POST" class="movement-form" data-auth-form ${enabled?'hidden':''}><input type="hidden" name="action" value="save_lock"><input type="hidden" name="section" value="${key}"><h4>Para realizar el movimiento, favor de llenar los datos solicitados.</h4><label>Nueva contraseña:<input type="password" name="section_password" placeholder="Escribe la nueva contraseña del apartado..." required></label><label>Confirmar contraseña:<input type="password" name="section_password_confirmation" placeholder="Escribe la nueva contraseña del apartado..." required></label><div class="button-group"><button class="btn btn-primary">${enabled?'Cambiar contraseña':'Proteger apartado'}</button>${enabled?'<button type="button" class="btn btn-secondary" data-close-movement>Cancelar</button>':''}</div></form>`;return `<article class="security-section-card"><div><h3>${esc(definition.label)}</h3><span class="status ${enabled?'pending':'paid'}">${enabled?'Protegido':'Sin bloqueo adicional'}</span></div>${enabled?`<div class="movement-buttons"><button type="button" class="btn btn-secondary" data-reveal-movement="section-password-${key}">Cambiar contraseña</button><form method="POST" data-auth-form><input type="hidden" name="action" value="remove_lock"><input type="hidden" name="section" value="${key}"><button class="btn btn-secondary">Quitar protección</button></form></div>`:''}${passwordForm}</article>`}).join('');
-  const alertScript=success?`<script>window.addEventListener('DOMContentLoaded',()=>alert('Movimiento autorizado'))</script>`:'';
-  const content=`<div class="page-heading split"><div><p class="eyebrow">SEGURIDAD Y ACCESOS</p><h1>Administración</h1><p>Administra usuarios y contraseñas adicionales para los apartados del portal.</p></div><button type="button" class="btn btn-primary" data-reveal="new-user-panel">Registrar nuevo usuario</button></div>${error?`<p class="error-banner">${esc(error)}</p>`:''}${success?`<p class="success-banner">Movimiento autorizado</p>`:''}<section id="new-user-panel" class="card reveal-panel" hidden><div class="reveal-panel-heading"><h2>Registro de nuevo usuario</h2><button type="button" class="btn btn-secondary" data-close-new-user>Cerrar</button></div><form method="POST" class="form-grid admin-create-user" data-auth-form><input type="hidden" name="action" value="create_user"><label>Nombre de usuario<input name="username" autocomplete="off" required></label><label>Contraseña<input type="password" name="password" required><small>8 caracteres, mayúscula, minúscula y carácter especial.</small></label><button class="btn btn-primary">Crear usuario</button></form></section><section class="card"><h2>Usuarios del portal</h2><div class="portal-users-grid">${userCards}</div></section><section class="card"><h2>Protección de apartados</h2><p class="security-help">Estas contraseñas son adicionales al inicio de sesión. El desbloqueo dura 30 minutos por usuario y apartado.</p><div class="security-sections-grid">${lockCards}</div></section><dialog id="authorization-dialog" class="authorization-dialog"><form method="dialog"><h3>Contraseña de administrador:</h3><label><span class="sr-only">Contraseña de administrador:</span><input type="password" data-admin-authorization placeholder="Escribir contraseña" autocomplete="current-password" required></label><div class="button-group"><button type="button" class="btn btn-primary" data-authorize-movement>Autorizar</button><button value="cancel" class="btn btn-secondary">Cancelar</button></div></form></dialog><script>(()=>{const authDialog=document.getElementById('authorization-dialog'),authInput=authDialog.querySelector('[data-admin-authorization]');let pendingForm=null;const requestAuthorization=form=>{pendingForm=form;authInput.value='';authDialog.showModal();authInput.focus()};document.querySelectorAll('[data-auth-form]').forEach(form=>form.addEventListener('submit',event=>{if(form.dataset.authorized==='1')return;event.preventDefault();const password=form.querySelector('[name="password"]'),confirmation=form.querySelector('[name="password_confirmation"]'),sectionPassword=form.querySelector('[name="section_password"]'),sectionConfirmation=form.querySelector('[name="section_password_confirmation"]');if(password&&confirmation&&password.value!==confirmation.value){confirmation.setCustomValidity('Las contraseñas deben ser iguales.');confirmation.reportValidity();return}if(sectionPassword&&sectionConfirmation&&sectionPassword.value!==sectionConfirmation.value){sectionConfirmation.setCustomValidity('Las contraseñas deben ser iguales.');sectionConfirmation.reportValidity();return}requestAuthorization(form)}));authDialog.querySelector('[data-authorize-movement]').addEventListener('click',()=>{if(!authInput.value){authInput.reportValidity();return}let field=pendingForm.querySelector('[name="admin_password"]');if(!field){field=document.createElement('input');field.type='hidden';field.name='admin_password';pendingForm.append(field)}field.value=authInput.value;pendingForm.dataset.authorized='1';authDialog.close();pendingForm.requestSubmit()});document.querySelectorAll('[data-reveal-movement]').forEach(button=>button.addEventListener('click',()=>{const form=document.getElementById(button.dataset.revealMovement);form.hidden=false;button.closest('article').classList.add('is-editing');form.querySelector('input[type="password"]')?.focus()}));document.querySelectorAll('[data-close-movement]').forEach(button=>button.addEventListener('click',()=>{const form=button.closest('.movement-form');form.reset();form.hidden=true;form.closest('article').classList.remove('is-editing')}));const userPanel=document.getElementById('new-user-panel'),openUser=document.querySelector('[data-reveal="new-user-panel"]'),closeUser=document.querySelector('[data-close-new-user]');openUser.addEventListener('click',()=>{userPanel.hidden=false;openUser.setAttribute('aria-expanded','true');userPanel.querySelector('input')?.focus()});closeUser.addEventListener('click',()=>{userPanel.hidden=true;openUser.setAttribute('aria-expanded','false');openUser.focus()})})();</script>${alertScript}`;
-  const authorizationFixScript=`<script>(()=>{const dialog=document.getElementById('authorization-dialog'),cancel=dialog?.querySelector('button[value="cancel"]'),input=dialog?.querySelector('[data-admin-authorization]');cancel?.addEventListener('click',event=>{event.preventDefault();if(input)input.value='';dialog.close('cancel')});dialog?.addEventListener('cancel',()=>{if(input)input.value=''})})();</script>`;
-  html(res,layout('Administración',content+authorizationFixScript,true,await unread()));
+  const users = await query('SELECT username,activo,rol FROM administradores ORDER BY username');
+  const roleOptions = selected => ['manager','empleado'].map(role=>`<option value="${role}" ${selected===role?'selected':''}>${roles[role]}</option>`).join('');
+  const cards = users.map(user=>`<article class="portal-user-card"><h3>${esc(user.username)}</h3><p>${roles[user.rol]} · ${user.activo?'Activo':'Desactivado'}</p>${user.rol==='administrador'?'':`<form method="POST" class="order-form compact"><input type="hidden" name="previous" value="${esc(user.username)}"><label>Nombre de usuario<input name="username" value="${esc(user.username)}" required></label><label>Rol<select name="role">${roleOptions(user.rol)}</select></label><label>Nueva contraseña (opcional)<input type="password" name="password" autocomplete="new-password" minlength="8"></label><label>Estado<select name="active"><option value="1" ${user.activo?'selected':''}>Activo</option><option value="0" ${user.activo?'':'selected'}>Desactivado</option></select></label><button class="btn btn-primary">Guardar cambios</button></form>`}</article>`).join('');
+  const notice = error ? `<p class="error-banner">${esc(error)}</p>` : url.searchParams.has('guardado') ? '<p class="success-banner">Usuario guardado.</p>' : '';
+  html(res,layout('Administración',`<div class="page-heading"><h1>Administración</h1></div>${notice}<section class="card"><h2>Registrar usuario</h2><form method="POST" class="order-form compact"><label>Nombre de usuario<input name="username" required></label><label>Rol<select name="role">${roleOptions('empleado')}</select></label><label>Contraseña<input type="password" name="password" autocomplete="new-password" minlength="8" required></label><button class="btn btn-primary">Crear usuario</button></form></section><section class="card"><h2>Usuarios</h2><div class="portal-users-grid">${cards}</div></section>`,true,await unread()));
 }
 
 async function syncReminders() {
   await query(`INSERT INTO notificaciones(pedido_id,tipo,mensaje,link)
-    SELECT p.id,'entrega',CONCAT('Entrega próxima: ',COALESCE(p.cliente_nombre_snapshot,c.nombre),' - ',p.nombre_evento,' (',DATE_FORMAT(p.fecha_entrega,'%d/%m/%Y'),')'),CONCAT('/admin/ver_pedido.php?id=',p.id)
+    SELECT p.id,'entrega',CONCAT('Entrega próxima: ',COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)),' - ',p.nombre_evento,' (',DATE_FORMAT(p.fecha_entrega,'%d/%m/%Y'),')'),CONCAT('/admin/ver_pedido.php?id=',p.id)
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id
     WHERE p.entregado=0 AND p.cancelado=0 AND p.formulario_completado=1 AND p.invitacion_entregada=0
       AND p.fecha_entrega BETWEEN CURDATE() AND DATE_ADD(CURDATE(),INTERVAL 3 DAY)
       AND NOT EXISTS(SELECT 1 FROM notificaciones n WHERE n.pedido_id=p.id AND n.tipo='entrega')`);
   await query(`INSERT INTO notificaciones(pedido_id,tipo,mensaje,link)
-    SELECT p.id,'pago_retrasado',CONCAT('Pago retrasado: ',COALESCE(p.cliente_nombre_snapshot,c.nombre),' - ',p.nombre_evento,' (debió liquidarse ',DATE_FORMAT(p.fecha_liquidacion,'%d/%m/%Y'),')'),CONCAT('/admin/historial_pagos.php?id=',p.id)
+    SELECT p.id,'pago_retrasado',CONCAT('Pago retrasado: ',COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)),' - ',p.nombre_evento,' (debió liquidarse ',DATE_FORMAT(p.fecha_liquidacion,'%d/%m/%Y'),')'),CONCAT('/admin/historial_pagos.php?id=',p.id)
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id
     LEFT JOIN (SELECT pedido_id,SUM(monto) pagado FROM pagos GROUP BY pedido_id) x ON x.pedido_id=p.id
     WHERE p.entregado=0 AND p.cancelado=0 AND p.invitacion_entregada=1 AND p.fecha_liquidacion IS NOT NULL AND CURDATE()>p.fecha_liquidacion
@@ -493,27 +497,77 @@ async function dashboard(res, url) {
   const currentMonth = today.slice(0,7);
   const requested = url.searchParams.get('mes');
   const month = /^\d{4}-\d{2}$/.test(requested || '') ? requested : currentMonth;
-  const pendingForm = await query(`SELECT p.id,p.nombre_evento,DATE_SUB(p.fecha_entrega,INTERVAL 7 DAY) calendar_date,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,'form' kind,CONCAT('/admin/ver_pedido.php?id=',p.id,'&task=form') link
+  const pendingForm = await query(`SELECT p.id,p.nombre_evento,DATE_SUB(p.fecha_entrega,INTERVAL 7 DAY) calendar_date,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,'form' kind,CONCAT('/admin/ver_pedido.php?id=',p.id,'&task=form') link
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id
     WHERE p.entregado=0 AND p.cancelado=0 AND p.formulario_completado=0 AND p.fecha_entrega IS NOT NULL ORDER BY p.fecha_entrega`);
-  const pendingDelivery = await query(`SELECT p.id,p.nombre_evento,p.fecha_entrega calendar_date,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,'delivery' kind,CONCAT('/admin/ver_pedido.php?id=',p.id,'&task=delivery') link
+  const pendingDelivery = await query(`SELECT p.id,p.nombre_evento,p.fecha_entrega calendar_date,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,'delivery' kind,CONCAT('/admin/ver_pedido.php?id=',p.id,'&task=delivery') link
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id
     WHERE p.entregado=0 AND p.cancelado=0 AND p.formulario_completado=1 AND p.invitacion_entregada=0 AND p.fecha_entrega IS NOT NULL ORDER BY p.fecha_entrega`);
-  const pendingPayment = await query(`SELECT p.id,p.nombre_evento,p.fecha_liquidacion calendar_date,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,'payment' kind,CONCAT('/admin/historial_pagos.php?id=',p.id) link
+  const pendingPayment = await query(`SELECT p.id,p.nombre_evento,p.fecha_liquidacion calendar_date,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,'payment' kind,CONCAT('/admin/historial_pagos.php?id=',p.id) link
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id
     LEFT JOIN (SELECT pedido_id,SUM(monto) pagado FROM pagos GROUP BY pedido_id) x ON x.pedido_id=p.id
     WHERE p.entregado=0 AND p.cancelado=0 AND p.invitacion_entregada=1 AND p.fecha_liquidacion IS NOT NULL AND COALESCE(x.pagado,0)<p.precio_final ORDER BY p.fecha_liquidacion`);
-  const liquidatedOrders = await query(`SELECT p.id,p.nombre_evento,DATE(COALESCE(p.fecha_liquidado,p.fecha_liquidacion)) calendar_date,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,'liquidated' kind,CONCAT('/admin/historial_pagos.php?id=',p.id) link
+  const liquidatedOrders = await query(`SELECT p.id,p.nombre_evento,DATE(COALESCE(p.fecha_liquidado,p.fecha_liquidacion)) calendar_date,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,'liquidated' kind,CONCAT('/admin/historial_pagos.php?id=',p.id) link
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id
     LEFT JOIN (SELECT pedido_id,SUM(monto) pagado FROM pagos GROUP BY pedido_id) x ON x.pedido_id=p.id
     WHERE p.cancelado=0 AND p.invitacion_entregada=1 AND COALESCE(x.pagado,0)>=p.precio_final AND COALESCE(p.fecha_liquidado,p.fecha_liquidacion) IS NOT NULL ORDER BY COALESCE(p.fecha_liquidado,p.fecha_liquidacion)`);
-  const cancelledOrders = await query(`SELECT p.id,p.nombre_evento,DATE(p.fecha_cancelacion) calendar_date,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,'cancelled' kind,CONCAT('/admin/ver_pedido.php?id=',p.id) link
+  const cancelledOrders = await query(`SELECT p.id,p.nombre_evento,DATE(p.fecha_cancelacion) calendar_date,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,'cancelled' kind,CONCAT('/admin/ver_pedido.php?id=',p.id) link
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id
     WHERE p.cancelado=1 AND p.fecha_cancelacion IS NOT NULL ORDER BY p.fecha_cancelacion`);
   const monthLabel = new Date(`${month}-15T12:00:00`).toLocaleDateString('es-MX',{month:'long',year:'numeric'});
   const calendarItems = [...pendingDelivery,...pendingPayment,...liquidatedOrders,...cancelledOrders];
   const content = `<section class="dashboard-heading"><p class="eyebrow">RESUMEN GENERAL</p><h1>Calendario administrativo</h1><p>Selecciona una tarea para consultar al cliente y completar la siguiente etapa del pedido.</p></section><section class="calendar-section"><h2 class="calendar-month-label">${esc(monthLabel)}</h2><div class="month-nav"><a class="btn btn-secondary" href="?mes=${monthShift(month,-1)}">Mes anterior</a><a class="btn btn-primary btn-today" href="?mes=${currentMonth}">DÍA &amp; MES ACTUAL</a><a class="btn btn-secondary" href="?mes=${monthShift(month,1)}">Mes siguiente</a></div><div class="calendar-legends"><div class="section-title"><span class="legend delivery"></span><h2>PEDIDO PENDIENTE POR ENTREGAR</h2></div><div class="section-title"><span class="legend payment"></span><h2>PEDIDO PENDIENTE A LIQUIDAR</h2></div><div class="section-title"><span class="legend liquidated"></span><h2>PEDIDO LIQUIDADO</h2></div><div class="section-title"><span class="legend cancelled"></span><h2>PEDIDO CANCELADO</h2></div></div>${calendar(month,calendarItems,'calendar_date',today)}${mobileAgenda(month,calendarItems)}</section>`;
   html(res, layout('Resumen administrativo', content, true, await unread()));
+}
+
+async function quotesPage(req,res,url) {
+  const fields = [
+    ['cliente','Nombre del cliente','text'], ['telefono','Número de teléfono','tel'],
+    ['email','Correo electrónico (opcional)','email'], ['evento','Evento','text'],
+    ['fecha_evento','Fecha del evento','date'], ['hora_evento','Hora del evento','time'],
+    ['entrega','Fecha y hora de entrega','datetime-local'], ['liquidacion','Fecha de liquidación','date'],
+    ['producto','Pastel o postre','text'], ['descripcion','Descripción del pedido','textarea'],
+    ['adicionales','Servicios adicionales','textarea'], ['descuento','Descuento (MXN)','number'],
+    ['notas','Notas del pedido','textarea'], ['total','Costo total (MXN)','number']
+  ];
+  const optional = new Set(['email','descripcion','adicionales','descuento','notas']);
+  let error = '';
+  if (req.method === 'POST') {
+    const form = await formBody(req);
+    const data = Object.fromEntries(fields.map(([key])=>[key,String(form.get(key)||'').trim()]));
+    data.cortesia = form.get('cortesia') === '1';
+    if (data.cortesia) data.total = '0';
+    const design = String(form.get('diseno_imagen_data')||'');
+    if (fields.some(([key])=>data[key].length>4000 || (!optional.has(key) && !data[key])) ||
+        !/^\d{1,9}(\.\d{1,2})?$/.test(data.total) ||
+        (data.descuento && !/^\d{1,9}(\.\d{1,2})?$/.test(data.descuento)) ||
+        (design && (design.length>4200000 || !/^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/.test(design)))) {
+      error = 'Revisa los datos de la cotización y el formato de la imagen.';
+    } else {
+      data.diseno = design;
+      await query('INSERT INTO cotizaciones(datos) VALUES(?)',[JSON.stringify(data)]);
+      return redirect(res,'/admin/cotizaciones.php?guardada=1');
+    }
+  }
+  const id = Number(url.searchParams.get('id'));
+  const selected = id ? await one('SELECT datos FROM cotizaciones WHERE id=?',[id]) : null;
+  const data = selected ? JSON.parse(selected.datos) : null;
+  const quotes = await query(`SELECT id,JSON_UNQUOTE(JSON_EXTRACT(datos,'$.cliente')) cliente,
+    JSON_UNQUOTE(JSON_EXTRACT(datos,'$.producto')) producto,
+    JSON_UNQUOTE(JSON_EXTRACT(datos,'$.total')) total FROM cotizaciones ORDER BY id DESC LIMIT 100`);
+  const controls = fields.map(([key,label,type])=>`<label>${label}${type==='textarea'
+    ? `<textarea name="${key}" maxlength="4000"></textarea>`
+    : `<input name="${key}" type="${type}" ${type==='number'?'min="0" step="0.01"':''} ${optional.has(key)?'':'required'}>`}</label>`).join('');
+  const rows = quotes.map(quote=>`<tr><td>${esc(quote.cliente)}</td><td>${esc(quote.producto)}</td><td>${money(quote.total)}</td><td><a class="btn btn-secondary" href="?id=${quote.id}">Ver cotización</a></td></tr>`).join('');
+  const details = data ? `<section class="card summary-card"><h2>Cotización #${id}</h2><dl>${fields.map(([key,label])=>`<div><dt>${label}</dt><dd>${esc(data[key] || 'Sin dato')}</dd></div>`).join('')}<div><dt>Cortesía</dt><dd>${data.cortesia?'Sí':'No'}</dd></div></dl>${data.diseno?`<img class="order-design-thumbnail" src="${esc(data.diseno)}" alt="Diseño de la cotización">`:''}</section>` : '';
+  const notice = error ? `<p class="error-banner">${error}</p>` : url.searchParams.has('guardada') ? '<p class="success-banner">Cotización guardada.</p>' : '';
+  html(res,layout('Cotizaciones',`<div class="page-heading"><h1>Cotizaciones</h1></div>${notice}${details}
+    <section class="card"><h2>Nueva cotización</h2><form method="POST" class="order-form compact order-image-form">${controls}
+    <label class="wide order-design-upload">Foto del diseño<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" data-order-design-file><input type="hidden" name="diseno_imagen_data" data-order-design-data><input type="hidden" data-order-design-name><img data-order-design-preview alt="Vista previa del diseño" hidden></label>
+    <label class="courtesy-option"><input type="checkbox" name="cortesia" value="1">Cortesía</label>
+    <button class="btn btn-primary">Guardar cotización</button></form></section>
+    <section class="card"><h2>Cotizaciones registradas</h2><div class="table-scroll"><table class="data-table"><thead><tr><th>Cliente</th><th>Pastel o postre</th><th>Total</th><th>Acción</th></tr></thead><tbody>${rows || '<tr><td colspan="4">Sin cotizaciones registradas.</td></tr>'}</tbody></table></div></section>
+    ${orderImageUploadScript()}`,true,await unread()));
 }
 
 async function clientsPage(req, res, url) {
@@ -528,26 +582,30 @@ async function clientsPage(req, res, url) {
   if (req.method === 'POST' && form.get('action') === 'save_client') {
     const id = Number(form.get('id'));
     const nombre = String(form.get('nombre') || '').trim();
+    const apellidos = String(form.get('apellidos') || '').trim();
     const telefono = String(form.get('telefono') || '').trim();
     const emailValue = String(form.get('email') || '').trim();
     const email = form.get('sin_email') === '1' || !emailValue ? null : emailValue;
-    if (id) await query('UPDATE clientes SET nombre=?,email=?,telefono=? WHERE id=?',[nombre,email,telefono,id]);
+    if (!nombre || nombre.length>100 || !apellidos || apellidos.length>100 || !/^[+\d(). -]{7,20}$/.test(telefono) || telefono.replace(/\D/g,'').length<7 || (form.get('sin_email')!=='1' && (!email || email.length>100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))) {
+      return redirect(res,'/admin/clientes.php?error=datos');
+    }
+    if (id) await query('UPDATE clientes SET nombre=?,apellidos=?,email=?,telefono=? WHERE id=?',[nombre,apellidos,email,telefono,id]);
     else {
-      const duplicate = await query("SELECT id FROM clientes WHERE LOWER(TRIM(nombre))=LOWER(?) AND COALESCE(TRIM(telefono),'')=? AND COALESCE(LOWER(TRIM(email)),'')=? LIMIT 1",[nombre,telefono,String(email || '').toLowerCase()]);
-      if (!duplicate.length) await query('INSERT INTO clientes(nombre,email,telefono) VALUES(?,?,?)',[nombre,email,telefono]);
+      const duplicate = await query("SELECT id FROM clientes WHERE LOWER(TRIM(nombre))=LOWER(?) AND LOWER(COALESCE(apellidos,''))=LOWER(?) AND COALESCE(TRIM(telefono),'')=? AND COALESCE(LOWER(TRIM(email)),'')=? LIMIT 1",[nombre,apellidos,telefono,String(email || '').toLowerCase()]);
+      if (!duplicate.length) await query('INSERT INTO clientes(nombre,apellidos,email,telefono) VALUES(?,?,?,?)',[nombre,apellidos,email,telefono]);
     }
     return redirect(res,'/admin/clientes.php');
   }
   const search=String(url.searchParams.get('q')||'').trim();
   const clients = search
-    ? await query('SELECT * FROM clientes WHERE nombre LIKE ? ORDER BY nombre',[`%${search}%`])
+    ? await query('SELECT * FROM clientes WHERE CONCAT_WS(\' \',nombre,apellidos) LIKE ? ORDER BY nombre',[`%${search}%`])
     : await query('SELECT * FROM clientes ORDER BY nombre');
-  const rows = clients.map(c => { const noEmail=!c.email; return `<tr><td>${esc(c.nombre)}</td><td>${noEmail?'<span class="muted-note">No Aplica</span>':esc(c.email)}</td><td>${esc(c.telefono||'')}</td><td><button type="button" class="btn btn-secondary" data-edit-client data-client-id="${c.id}" data-client-name="${esc(c.nombre)}" data-client-email="${esc(c.email||'')}" data-client-phone="${esc(c.telefono||'')}" data-client-no-email="${noEmail?'1':'0'}">Editar cliente</button></td></tr>`; }).join('');
-  const notice = url.searchParams.get('eliminado') === '1' ? '<p class="success-banner">Cliente eliminado correctamente.</p>' : url.searchParams.get('error') === 'cliente_con_pedidos' ? '<p class="error-banner">No se puede eliminar este cliente porque tiene pedidos registrados.</p>' : '';
-  const content = `<div class="page-heading split"><div><p class="eyebrow">DIRECTORIO</p><h1>Clientes</h1></div><button type="button" class="btn btn-primary" data-reveal="nuevo-cliente">REGISTRAR CLIENTE</button></div>${notice}<section id="nuevo-cliente" class="card reveal-panel" hidden><h2>Registro de cliente</h2><form method="POST" class="order-form compact unified-editor-form"><input type="hidden" name="action" value="save_client"><label>Nombre<input name="nombre" required></label><div class="client-email-field"><label>Correo electrónico<input type="email" name="email" data-client-email required></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" data-no-client-email><span>No tiene correo electrónico</span></label></div><label>Número celular<input name="telefono"></label><button class="btn btn-primary">Guardar cliente</button></form></section><section class="card"><h2>CLIENTES REGISTRADOS</h2><form class="search-form" method="GET"><label>Buscar cliente:<input type="search" name="q" value="${esc(search)}" placeholder="Escribe el nombre del cliente" autocomplete="off"></label>${search?'<a class="btn btn-secondary" href="/admin/clientes.php">Descartar</a>':'<button class="btn btn-secondary">Buscar</button>'}</form><div class="table-scroll"><table class="data-table"><thead><tr><th>Cliente</th><th>Correo</th><th>Número celular</th><th>Acción</th></tr></thead><tbody>${rows || `<tr><td colspan="4">${search?'No se encontraron clientes con ese nombre.':'No hay clientes registrados.'}</td></tr>`}</tbody></table></div></section><dialog id="edit-client-dialog" class="catalog-edit-dialog client-edit-dialog"><form method="POST" class="order-form compact unified-editor-form client-edit-form client-save-form"><input type="hidden" name="action" value="save_client"><input type="hidden" name="id" data-edit-client-id><div class="reveal-panel-heading client-edit-heading wide"><div><p class="eyebrow">ACTUALIZAR CONTACTO</p><h2>Editar cliente</h2><small>Modifica la información de contacto y guarda los cambios.</small></div><button type="button" class="btn btn-secondary" data-close-client-edit>Cerrar</button></div><label class="client-form-field"><span>Nombre completo</span><input name="nombre" autocomplete="name" data-edit-client-name required></label><div class="client-email-field"><label class="client-form-field"><span>Correo electrónico</span><input type="email" name="email" autocomplete="email" data-client-email data-edit-client-email required></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" data-no-client-email data-edit-client-no-email><span><b>Cliente sin correo electrónico</b><small>El teléfono será el medio de contacto principal.</small></span></label></div><label class="client-form-field"><span>Número celular</span><input type="tel" name="telefono" autocomplete="tel" inputmode="tel" data-edit-client-phone></label><div class="client-edit-actions wide"><button type="submit" name="delete_client" value="1" class="btn btn-danger" data-delete-client formnovalidate>Eliminar cliente</button><div class="button-group"><button type="submit" class="btn btn-primary">Guardar cambios</button><button type="button" class="btn btn-secondary" data-close-client-edit>Cancelar</button></div></div></form></dialog><script>(()=>{const syncEmailChoice=checkbox=>{const scope=checkbox.closest('.client-email-field'),email=scope?.querySelector('[data-client-email]');if(!email)return;email.disabled=checkbox.checked;email.required=!checkbox.checked;email.placeholder=checkbox.checked?'No Aplica':'Correo electrónico';if(checkbox.checked)email.value=''};document.querySelectorAll('[data-no-client-email]').forEach(checkbox=>{syncEmailChoice(checkbox);checkbox.addEventListener('change',()=>syncEmailChoice(checkbox))});document.querySelectorAll('[data-reveal]').forEach(button=>button.addEventListener('click',()=>{const panel=document.getElementById(button.dataset.reveal);panel.hidden=!panel.hidden;button.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)panel.querySelector('input:not([type=hidden])')?.focus()}));document.querySelectorAll('.client-save-form').forEach(form=>form.addEventListener('submit',event=>{const button=event.submitter,deleting=button?.matches('[data-delete-client]');if(deleting&&!confirm('¿Eliminar este cliente? Esta acción no se puede deshacer.')){event.preventDefault();return}if(form.dataset.submitting==='true'){event.preventDefault();return}if(deleting){const intent=document.createElement('input');intent.type='hidden';intent.name='delete_client';intent.value='1';form.append(intent)}form.dataset.submitting='true';form.setAttribute('aria-busy','true');if(button){button.disabled=true;button.textContent=deleting?'Eliminando…':form.classList.contains('client-edit-form')?'Guardando cambios…':'Guardando cliente…'}}));const dialog=document.getElementById('edit-client-dialog');document.querySelectorAll('[data-edit-client]').forEach(button=>button.addEventListener('click',()=>{dialog.querySelector('[data-edit-client-id]').value=button.dataset.clientId;dialog.querySelector('[data-edit-client-name]').value=button.dataset.clientName;dialog.querySelector('[data-edit-client-email]').value=button.dataset.clientEmail;dialog.querySelector('[data-edit-client-phone]').value=button.dataset.clientPhone;const checkbox=dialog.querySelector('[data-edit-client-no-email]');checkbox.checked=button.dataset.clientNoEmail==='1';syncEmailChoice(checkbox);dialog.showModal();dialog.querySelector('[data-edit-client-name]').focus()}));dialog.querySelectorAll('[data-close-client-edit]').forEach(button=>button.addEventListener('click',()=>dialog.close()))})();</script>`;
+  const rows = clients.map(c => { const noEmail=!c.email; return `<tr><td>${esc([c.nombre,c.apellidos].filter(Boolean).join(' '))}</td><td>${noEmail?'<span class="muted-note">No Aplica</span>':esc(c.email)}</td><td>${esc(c.telefono||'')}</td><td><button type="button" class="btn btn-secondary" data-edit-client data-client-id="${c.id}" data-client-name="${esc(c.nombre)}" data-client-surname="${esc(c.apellidos)}" data-client-email="${esc(c.email||'')}" data-client-phone="${esc(c.telefono||'')}" data-client-no-email="${noEmail?'1':'0'}">Editar cliente</button></td></tr>`; }).join('');
+  const notice = url.searchParams.get('error')==='datos' ? '<p class="error-banner">Completa el nombre, los apellidos, el teléfono y el correo o marca la opción sin correo.</p>' : url.searchParams.get('eliminado') === '1' ? '<p class="success-banner">Cliente eliminado correctamente.</p>' : url.searchParams.get('error') === 'cliente_con_pedidos' ? '<p class="error-banner">No se puede eliminar este cliente porque tiene pedidos registrados.</p>' : '';
+  const content = `<div class="page-heading split"><div><p class="eyebrow">DIRECTORIO</p><h1>Clientes</h1></div><button type="button" class="btn btn-primary" data-reveal="nuevo-cliente">REGISTRAR CLIENTE</button></div>${notice}<section id="nuevo-cliente" class="card reveal-panel" hidden><h2>Registro de cliente</h2><form method="POST" class="order-form compact unified-editor-form"><input type="hidden" name="action" value="save_client"><label>Nombre<input name="nombre" required></label><div class="client-email-field"><label>Correo electrónico<input type="email" name="email" data-client-email required></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" data-no-client-email><span>No tiene correo electrónico</span></label></div><label>Número celular<input name="telefono"></label><button class="btn btn-primary">Guardar cliente</button></form></section><section class="card"><h2>CLIENTES REGISTRADOS</h2><form class="search-form" method="GET"><label>Buscar cliente:<input type="search" name="q" value="${esc(search)}" placeholder="Escribe el nombre del cliente" autocomplete="off"></label>${search?'<a class="btn btn-secondary" href="/admin/clientes.php">Descartar</a>':'<button class="btn btn-secondary">Buscar</button>'}</form><div class="table-scroll"><table class="data-table"><thead><tr><th>Cliente</th><th>Correo</th><th>Número celular</th><th>Acción</th></tr></thead><tbody>${rows || `<tr><td colspan="4">${search?'No se encontraron clientes con ese nombre.':'No hay clientes registrados.'}</td></tr>`}</tbody></table></div></section><dialog id="edit-client-dialog" class="catalog-edit-dialog client-edit-dialog"><form method="POST" class="order-form compact unified-editor-form client-edit-form client-save-form"><input type="hidden" name="action" value="save_client"><input type="hidden" name="id" data-edit-client-id><div class="reveal-panel-heading client-edit-heading wide"><div><p class="eyebrow">ACTUALIZAR CONTACTO</p><h2>Editar cliente</h2><small>Modifica la información de contacto y guarda los cambios.</small></div><button type="button" class="btn btn-secondary" data-close-client-edit>Cerrar</button></div><label class="client-form-field"><span>Nombre</span><input name="nombre" autocomplete="given-name" data-edit-client-name required></label><label class="client-form-field"><span>Apellidos</span><input name="apellidos" autocomplete="family-name" data-edit-client-surname required></label><div class="client-email-field"><label class="client-form-field"><span>Correo electrónico</span><input type="email" name="email" autocomplete="email" data-client-email data-edit-client-email required></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" data-no-client-email data-edit-client-no-email><span><b>Cliente sin correo electrónico</b><small>El teléfono será el medio de contacto principal.</small></span></label></div><label class="client-form-field"><span>Número de teléfono</span><input type="tel" name="telefono" autocomplete="tel" inputmode="tel" required data-edit-client-phone></label><div class="client-edit-actions wide"><button type="submit" name="delete_client" value="1" class="btn btn-danger" data-delete-client formnovalidate>Eliminar cliente</button><div class="button-group"><button type="submit" class="btn btn-primary">Guardar cambios</button><button type="button" class="btn btn-secondary" data-close-client-edit>Cancelar</button></div></div></form></dialog><script>(()=>{const syncEmailChoice=checkbox=>{const scope=checkbox.closest('.client-email-field'),email=scope?.querySelector('[data-client-email]');if(!email)return;email.disabled=checkbox.checked;email.required=!checkbox.checked;email.placeholder=checkbox.checked?'No Aplica':'Correo electrónico';if(checkbox.checked)email.value=''};document.querySelectorAll('[data-no-client-email]').forEach(checkbox=>{syncEmailChoice(checkbox);checkbox.addEventListener('change',()=>syncEmailChoice(checkbox))});document.querySelectorAll('[data-reveal]').forEach(button=>button.addEventListener('click',()=>{const panel=document.getElementById(button.dataset.reveal);panel.hidden=!panel.hidden;button.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)panel.querySelector('input:not([type=hidden])')?.focus()}));document.querySelectorAll('.client-save-form').forEach(form=>form.addEventListener('submit',event=>{const button=event.submitter,deleting=button?.matches('[data-delete-client]');if(deleting&&!confirm('¿Eliminar este cliente? Esta acción no se puede deshacer.')){event.preventDefault();return}if(form.dataset.submitting==='true'){event.preventDefault();return}if(deleting){const intent=document.createElement('input');intent.type='hidden';intent.name='delete_client';intent.value='1';form.append(intent)}form.dataset.submitting='true';form.setAttribute('aria-busy','true');if(button){button.disabled=true;button.textContent=deleting?'Eliminando…':form.classList.contains('client-edit-form')?'Guardando cambios…':'Guardando cliente…'}}));const dialog=document.getElementById('edit-client-dialog');document.querySelectorAll('[data-edit-client]').forEach(button=>button.addEventListener('click',()=>{dialog.querySelector('[data-edit-client-id]').value=button.dataset.clientId;dialog.querySelector('[data-edit-client-name]').value=button.dataset.clientName;dialog.querySelector('[data-edit-client-surname]').value=button.dataset.clientSurname;dialog.querySelector('[data-edit-client-email]').value=button.dataset.clientEmail;dialog.querySelector('[data-edit-client-phone]').value=button.dataset.clientPhone;const checkbox=dialog.querySelector('[data-edit-client-no-email]');checkbox.checked=button.dataset.clientNoEmail==='1';syncEmailChoice(checkbox);dialog.showModal();dialog.querySelector('[data-edit-client-name]').focus()}));dialog.querySelectorAll('[data-close-client-edit]').forEach(button=>button.addEventListener('click',()=>dialog.close()))})();</script>`;
   const clientContent = content
     .replace('<section id="nuevo-cliente" class="card reveal-panel" hidden><h2>Registro de cliente</h2>','<section id="nuevo-cliente" class="card reveal-panel client-registration-card" hidden><div class="reveal-panel-heading client-form-heading"><div class="client-form-title"><div><p class="eyebrow">NUEVO CONTACTO</p><h2>Registro de cliente</h2><small>Agrega la información necesaria para identificar y contactar al cliente.</small></div></div><button type="button" class="btn btn-secondary" data-close-new-client>Cerrar</button></div>')
-    .replace('<form method="POST" class="order-form compact unified-editor-form"><input type="hidden" name="action" value="save_client"><label>Nombre<input name="nombre" required></label><div class="client-email-field"><label>Correo electrónico<input type="email" name="email" data-client-email required></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" data-no-client-email><span>No tiene correo electrónico</span></label></div><label>Número celular<input name="telefono"></label><button class="btn btn-primary">Guardar cliente</button></form>','<form method="POST" class="order-form compact unified-editor-form client-registration-form client-save-form"><input type="hidden" name="action" value="save_client"><label class="client-form-field"><span>Nombre completo</span><input name="nombre" autocomplete="name" placeholder="Ej. Carolina Ugalde" required></label><div class="client-email-field"><label class="client-form-field"><span>Correo electrónico</span><input type="email" name="email" autocomplete="email" placeholder="cliente@correo.com" data-client-email required></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" data-no-client-email><span><b>Cliente sin correo electrónico</b><small>Podrás registrar el cliente únicamente con su teléfono.</small></span></label></div><label class="client-form-field"><span>Número celular</span><input type="tel" name="telefono" autocomplete="tel" inputmode="tel" placeholder="Ej. 81 1234 5678"></label><div class="client-form-actions"><p>Revisa que los datos sean correctos antes de guardar.</p><button type="submit" class="btn btn-primary">Guardar cliente</button></div></form>')
+    .replace('<form method="POST" class="order-form compact unified-editor-form"><input type="hidden" name="action" value="save_client"><label>Nombre<input name="nombre" required></label><div class="client-email-field"><label>Correo electrónico<input type="email" name="email" data-client-email required></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" data-no-client-email><span>No tiene correo electrónico</span></label></div><label>Número celular<input name="telefono"></label><button class="btn btn-primary">Guardar cliente</button></form>','<form method="POST" class="order-form compact unified-editor-form client-registration-form client-save-form"><input type="hidden" name="action" value="save_client"><label class="client-form-field"><span>Nombre</span><input name="nombre" autocomplete="given-name" placeholder="Ej. Carolina" required></label><label class="client-form-field"><span>Apellidos</span><input name="apellidos" autocomplete="family-name" required></label><div class="client-email-field"><label class="client-form-field"><span>Correo electrónico</span><input type="email" name="email" autocomplete="email" placeholder="cliente@correo.com" data-client-email required></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" data-no-client-email><span><b>Cliente sin correo electrónico</b><small>Podrás registrar el cliente únicamente con su teléfono.</small></span></label></div><label class="client-form-field"><span>Número de teléfono</span><input type="tel" name="telefono" autocomplete="tel" inputmode="tel" required placeholder="Ej. 81 1234 5678"></label><div class="client-form-actions"><p>Revisa que los datos sean correctos antes de guardar.</p><button type="submit" class="btn btn-primary">Guardar cliente</button></div></form>')
     + `<script>(()=>{const panel=document.getElementById('nuevo-cliente'),openButton=document.querySelector('[data-reveal="nuevo-cliente"]'),closeButton=document.querySelector('[data-close-new-client]');closeButton?.addEventListener('click',()=>{panel.hidden=true;openButton.setAttribute('aria-expanded','false');openButton.focus()})})();</script>`;
   html(res,layout('Clientes',clientContent,true,await unread()));
 }
@@ -561,7 +619,7 @@ async function invitationsPage(req, res) {
     return redirect(res,'/admin/invitaciones.php');
   }
   const items = await query('SELECT * FROM tipos_invitacion ORDER BY nombre');
-  const rows = items.map(item => { const formId=`invitation-${item.id}`; return `<tr data-edit-row data-catalog-row data-filter-name="${esc(String(item.nombre).toLocaleLowerCase('es-MX'))}"><td><input form="${formId}" name="nombre" value="${esc(item.nombre)}" aria-label="Nombre del pastel o postre" disabled required></td><td><input form="${formId}" type="number" step="0.01" min="0" name="precio" value="${Number(item.precio_base).toFixed(2)}" aria-label="Precio" disabled required></td><td><textarea class="catalog-description" form="${formId}" name="descripcion" rows="4" aria-label="Descripción completa" disabled>${esc(item.caracteristicas)}</textarea></td><td><form id="${formId}" method="POST"><input type="hidden" name="action" value="save_invitation"><input type="hidden" name="id" value="${item.id}"><div class="edit-actions"><button type="button" class="btn btn-secondary" data-edit-button>Editar invitación</button><button type="button" class="btn btn-secondary" data-cancel-edit hidden>Cancelar</button></div></form></td></tr>`; }).join('');
+  const rows = items.map(item => { const formId=`invitation-${item.id}`; return `<tr data-edit-row data-catalog-row data-filter-name="${esc(String(item.nombre).toLocaleLowerCase('es-MX'))}"><td><input form="${formId}" name="nombre" value="${esc(item.nombre)}" aria-label="Nombre del pastel o postre" disabled required></td><td><input form="${formId}" type="number" step="0.01" min="0" name="precio" value="${Number(item.precio_base).toFixed(2)}" aria-label="Precio" disabled required></td><td><textarea class="catalog-description" form="${formId}" name="descripcion" rows="4" aria-label="Descripción completa" disabled>${esc(item.caracteristicas)}</textarea></td><td><form id="${formId}" method="POST"><input type="hidden" name="action" value="save_invitation"><input type="hidden" name="id" value="${item.id}"><div class="edit-actions"><button type="button" class="btn btn-secondary" data-edit-button>Editar</button><button type="button" class="btn btn-secondary" data-cancel-edit hidden>Cancelar</button></div></form></td></tr>`; }).join('');
   const options = items.map(item=>`<option value="${esc(item.nombre)}"></option>`).join('');
   const content = `<div class="page-heading split"><div><p class="eyebrow">CATÁLOGO</p><h1>Registro de Pasteles &amp; Postres</h1></div><button type="button" class="btn btn-primary" data-reveal="nueva-invitacion">Crear pastel o postre</button></div><section id="nueva-invitacion" class="card reveal-panel" hidden><h2>Nuevo pastel o postre</h2><form method="POST" class="form-grid"><input type="hidden" name="action" value="save_invitation"><label>Nombre del pastel o postre<input name="nombre" required></label><label>Precio<input type="number" min="0" step="0.01" name="precio" required></label><label class="wide">Descripción del pastel o postre<textarea name="descripcion" rows="3"></textarea></label><button class="btn btn-primary">Guardar</button></form></section><section class="card"><h2>Pasteles &amp; Postres creados</h2><div class="catalog-search"><label>Buscar pastel o postre:<input type="search" data-catalog-search list="invitation-search-options" placeholder="Escribe el nombre del pastel o postre" autocomplete="off"><datalist id="invitation-search-options">${options}</datalist></label><button type="button" class="btn btn-secondary" data-search-action>Buscar</button></div><p class="catalog-no-results" data-no-results hidden>No se encontraron pasteles ni postres.</p><div class="table-scroll"><table class="data-table editable-table invitation-table"><thead><tr><th>Nombre del pastel o postre</th><th>Precio</th><th>Descripción completa</th><th>Acción</th></tr></thead><tbody>${rows || '<tr><td colspan="4">No hay pasteles ni postres creados.</td></tr>'}</tbody></table></div></section><script>(()=>{const search=document.querySelector('[data-catalog-search]'),action=document.querySelector('[data-search-action]'),rows=[...document.querySelectorAll('[data-catalog-row]')],empty=document.querySelector('[data-no-results]');let filtered=false;const size=textarea=>{textarea.style.height='auto';textarea.style.height=textarea.scrollHeight+'px'};document.querySelectorAll('.catalog-description').forEach(size);const run=()=>{if(filtered){search.value='';rows.forEach(row=>row.hidden=false);empty.hidden=true;action.textContent='Buscar';filtered=false;search.focus();return}const value=search.value.trim().toLocaleLowerCase('es-MX');let visible=0;rows.forEach(row=>{const show=!value||row.dataset.filterName.includes(value);row.hidden=!show;if(show)visible++});empty.hidden=visible>0;action.textContent='Descartar';filtered=true};action?.addEventListener('click',run);search?.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();run()}});document.querySelector('[data-reveal]')?.addEventListener('click',event=>{const button=event.currentTarget,panel=document.getElementById(button.dataset.reveal);panel.hidden=!panel.hidden;button.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)panel.querySelector('input:not([type=hidden])')?.focus()});document.querySelectorAll('[data-edit-button]').forEach(button=>button.addEventListener('click',()=>{const row=button.closest('[data-edit-row]'),fields=[...row.querySelectorAll('[form]')].filter(field=>!field.matches('form'));if(fields.some(field=>field.disabled)){fields.forEach(field=>field.disabled=false);button.textContent='Guardar cambios';button.classList.replace('btn-secondary','btn-primary');fields[0]?.focus();row.querySelectorAll('textarea').forEach(size)}else button.form.requestSubmit()}))})();</script>`;
   const invitationContent = content
@@ -622,7 +680,7 @@ async function ordersPage(req, res, url) {
       const invitationId = Number(form.get('tipo_id'));
       const courtesy = form.get('cortesia') === '1';
       const discountId = Number(form.get('descuento_id')) || null;
-      const [[client]] = await conn.execute('SELECT nombre,email,telefono FROM clientes WHERE id=?',[clientId]);
+      const [[client]] = await conn.execute('SELECT CONCAT_WS(\' \',nombre,apellidos) nombre,email,telefono FROM clientes WHERE id=?',[clientId]);
       const [[invitation]] = await conn.execute('SELECT nombre,precio_base,caracteristicas FROM tipos_invitacion WHERE id=?',[invitationId]);
       const [[discount]] = discountId ? await conn.execute('SELECT id,nombre,tipo,valor FROM descuentos WHERE id=? AND activo=1',[discountId]) : [[null]];
       if (!client || !invitation) throw new Error('Cliente o invitación inválidos');
@@ -659,15 +717,15 @@ async function ordersPage(req, res, url) {
       return redirect(res,'/admin/pedidos.php?creado=1');
     } catch (error) { await conn.rollback(); throw error; } finally { conn.release(); }
   }
-  const clients = await query('SELECT id,nombre FROM clientes ORDER BY nombre');
+  const clients = await query('SELECT id,CONCAT_WS(\' \',nombre,apellidos) nombre FROM clientes ORDER BY nombre');
   const invitations = await query('SELECT id,nombre,precio_base FROM tipos_invitacion ORDER BY nombre');
   const extras = await query('SELECT id,nombre,precio,descripcion FROM servicios_adicionales ORDER BY nombre');
   const discounts = await query('SELECT id,nombre,tipo,valor,descripcion FROM descuentos WHERE activo=1 ORDER BY nombre');
   const currentSearch = (url.searchParams.get('actual') || '').trim();
   const finishedSearch = (url.searchParams.get('finalizado') || '').trim();
-  const baseSql = `SELECT p.*,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,COALESCE(p.cliente_email_snapshot,c.email) email,COALESCE(p.invitacion_nombre_snapshot,t.nombre) invitacion_nombre,COALESCE((SELECT SUM(monto) FROM pagos WHERE pedido_id=p.id),0) pagado FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id LEFT JOIN tipos_invitacion t ON t.id=p.tipo_id`;
-  const current = await query(`${baseSql} WHERE p.entregado=0 AND p.cancelado=0 AND COALESCE(p.cliente_nombre_snapshot,c.nombre) LIKE ? ORDER BY COALESCE(p.fecha_entrega,p.fecha_evento)`,[`%${currentSearch}%`]);
-  const finished = await query(`${baseSql} WHERE (p.entregado=1 OR p.cancelado=1) AND COALESCE(p.cliente_nombre_snapshot,c.nombre) LIKE ? ORDER BY COALESCE(p.fecha_cancelacion,p.fecha_entrega_real) DESC`,[`%${finishedSearch}%`]);
+  const baseSql = `SELECT p.*,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,COALESCE(p.cliente_email_snapshot,c.email) email,COALESCE(p.invitacion_nombre_snapshot,t.nombre) invitacion_nombre,COALESCE((SELECT SUM(monto) FROM pagos WHERE pedido_id=p.id),0) pagado FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id LEFT JOIN tipos_invitacion t ON t.id=p.tipo_id`;
+  const current = await query(`${baseSql} WHERE p.entregado=0 AND p.cancelado=0 AND COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) LIKE ? ORDER BY COALESCE(p.fecha_entrega,p.fecha_evento)`,[`%${currentSearch}%`]);
+  const finished = await query(`${baseSql} WHERE (p.entregado=1 OR p.cancelado=1) AND COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) LIKE ? ORDER BY COALESCE(p.fecha_cancelacion,p.fecha_entrega_real) DESC`,[`%${finishedSearch}%`]);
   const orderCards = rows => rows.map(r => { const state=r.cancelado?'Cancelado':r.entregado?'Finalizado':'Actual'; return `<article class="order-card"><div><span class="status ${r.cancelado?'cancelled':r.entregado?'done':'pending'}">${state}</span><h3>${esc(r.nombre_evento || 'Evento')}</h3><p>${esc(r.cliente_nombre)} · ${esc(r.invitacion_nombre)} · ${displayDate(r.fecha_evento)}</p></div><div class="order-money"><b>${money(r.precio_final)}</b><small>Pagado ${money(r.pagado)}</small></div><a class="btn btn-secondary" href="/admin/ver_pedido.php?id=${r.id}">Ver pedido</a></article>`; }).join('') || '<p class="empty-state">No se encontraron pedidos.</p>';
   const clientOptions = clients.map(c=>`<option value="${c.id}">${esc(c.nombre)}</option>`).join('');
   const clientPickerOptions = clients.map(c=>`<button type="button" class="client-picker-option" role="option" data-client-option data-client-id="${c.id}" data-client-name="${esc(c.nombre)}" data-client-filter="${esc(String(c.nombre).toLocaleLowerCase('es-MX'))}">${esc(c.nombre)}</button>`).join('') || '<p class="empty-state">No hay clientes registrados.</p>';
@@ -721,13 +779,13 @@ async function legacyPaymentsPage(req, res, url) {
     }
   }
   const search = (url.searchParams.get('cliente') || '').trim();
-  const rows = await query(`SELECT p.id,p.nombre_evento,p.precio_final,p.entregado,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,COALESCE(p.invitacion_nombre_snapshot,t.nombre) invitacion_nombre,COALESCE(x.pagado,0) pagado
+  const rows = await query(`SELECT p.id,p.nombre_evento,p.precio_final,p.entregado,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,COALESCE(p.invitacion_nombre_snapshot,t.nombre) invitacion_nombre,COALESCE(x.pagado,0) pagado
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id LEFT JOIN tipos_invitacion t ON t.id=p.tipo_id
     LEFT JOIN (SELECT pedido_id,SUM(monto) pagado FROM pagos GROUP BY pedido_id) x ON x.pedido_id=p.id
-    WHERE COALESCE(p.cliente_nombre_snapshot,c.nombre) LIKE ? ORDER BY p.fecha_creacion DESC`,[`%${search}%`]);
-  const currentOrders = await query(`SELECT p.id,p.nombre_evento,p.fecha_evento,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre
+    WHERE COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) LIKE ? ORDER BY p.fecha_creacion DESC`,[`%${search}%`]);
+  const currentOrders = await query(`SELECT p.id,p.nombre_evento,p.fecha_evento,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id
-    WHERE p.entregado=0 AND p.cancelado=0 ORDER BY COALESCE(p.cliente_nombre_snapshot,c.nombre),p.fecha_evento`);
+    WHERE p.entregado=0 AND p.cancelado=0 ORDER BY COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)),p.fecha_evento`);
   const orderResults = currentOrders.map(r => `<button type="button" class="payment-order-result" data-current-order data-order-id="${r.id}" data-client="${esc(String(r.cliente_nombre).toLocaleLowerCase('es-MX'))}" data-client-name="${esc(r.cliente_nombre)}" data-event="${esc(r.nombre_evento)}" data-event-date="${sqlDate(r.fecha_evento)}"><strong>${esc(r.cliente_nombre)}</strong><span>${esc(r.nombre_evento)}</span></button>`).join('') || '<p class="empty-state">No hay pedidos actuales disponibles.</p>';
   const tableRows = rows.map(r => { const balance=Number(r.precio_final)-Number(r.pagado); const state=balance<=0?'Liquidado':r.entregado?'Entregado con saldo':'Pendiente'; return `<tr><td>${esc(r.nombre_evento)}</td><td>${esc(r.cliente_nombre)}</td><td>${esc(r.invitacion_nombre)}</td><td>${money(r.precio_final)}</td><td>${money(r.pagado)}</td><td><span class="status ${balance<=0?'paid':'pending'}">${state}</span></td><td><a class="btn btn-secondary" href="/admin/ver_pedido.php?id=${r.id}">Ver pedido</a></td></tr>`; }).join('') || '<tr><td colspan="7">No se encontraron pedidos.</td></tr>';
   const notice = url.searchParams.get('registrado') === '1' ? '<p class="success-banner">Pago registrado correctamente.</p>' : url.searchParams.get('error') ? '<p class="error-banner">Solo puedes registrar pagos en pedidos actuales.</p>' : '';
@@ -745,7 +803,7 @@ async function paymentsPage(req, res, url) {
   const pendingSearch = (url.searchParams.get('pendiente') || '').trim();
   const liquidatedSearch = (url.searchParams.get('liquidado') || '').trim();
   const select = `SELECT p.id,p.nombre_evento,p.fecha_evento,p.fecha_liquidacion,p.precio_final,p.entregado,
-    COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,
+    COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,
     COALESCE(p.invitacion_nombre_snapshot,t.nombre) invitacion_nombre,
     COALESCE(x.pagado,0) pagado
     FROM pedidos p
@@ -753,10 +811,10 @@ async function paymentsPage(req, res, url) {
     LEFT JOIN tipos_invitacion t ON t.id=p.tipo_id
     LEFT JOIN (SELECT pedido_id,SUM(monto) pagado FROM pagos GROUP BY pedido_id) x ON x.pedido_id=p.id`;
   const pending = await query(`${select}
-    WHERE COALESCE(p.cliente_nombre_snapshot,c.nombre) LIKE ? AND COALESCE(x.pagado,0)<p.precio_final
+    WHERE COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) LIKE ? AND COALESCE(x.pagado,0)<p.precio_final
     ORDER BY p.fecha_evento IS NULL,p.fecha_evento,p.id`,[`%${pendingSearch}%`]);
   const liquidated = await query(`${select}
-    WHERE COALESCE(p.cliente_nombre_snapshot,c.nombre) LIKE ? AND COALESCE(x.pagado,0)>=p.precio_final
+    WHERE COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) LIKE ? AND COALESCE(x.pagado,0)>=p.precio_final
     ORDER BY p.fecha_evento IS NULL,p.fecha_evento,p.id`,[`%${liquidatedSearch}%`]);
   const rows = items => items.map(order => {
     const paid = Number(order.pagado);
@@ -830,7 +888,7 @@ async function paymentHistoryPage(req, res, url) {
 
 async function loadOrder(id) {
   const order = await one(`SELECT p.*,
-    COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,
+    COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,
     COALESCE(p.cliente_email_snapshot,c.email) email,
     COALESCE(p.cliente_telefono_snapshot,c.telefono) telefono,
     COALESCE(p.invitacion_nombre_snapshot,t.nombre) invitacion_nombre,
@@ -864,7 +922,7 @@ async function orderDetail(req, res, url) {
         const invitationId = Number(form.get('tipo_id'));
         const courtesy = form.get('cortesia') === '1';
         const discountId = Number(form.get('descuento_id')) || null;
-        const [[client]] = await conn.execute('SELECT nombre,email,telefono FROM clientes WHERE id=?',[clientId]);
+        const [[client]] = await conn.execute('SELECT CONCAT_WS(\' \',nombre,apellidos) nombre,email,telefono FROM clientes WHERE id=?',[clientId]);
         const [[invitation]] = await conn.execute('SELECT nombre,precio_base,caracteristicas FROM tipos_invitacion WHERE id=?',[invitationId]);
         const [[discount]] = discountId ? await conn.execute('SELECT id,nombre,tipo,valor FROM descuentos WHERE id=? AND activo=1',[discountId]) : [[null]];
         if (!client || !invitation) throw new Error('Cliente o invitación inválidos');
@@ -946,7 +1004,7 @@ async function orderDetail(req, res, url) {
   }
   const order = await loadOrder(id);
   if (!order) return html(res,layout('Pedido no encontrado','<div class="card"><h1>Pedido no encontrado</h1></div>',true),404);
-  const clients = await query('SELECT id,nombre FROM clientes ORDER BY nombre');
+  const clients = await query('SELECT id,CONCAT_WS(\' \',nombre,apellidos) nombre FROM clientes ORDER BY nombre');
   const invitations = await query('SELECT id,nombre,precio_base FROM tipos_invitacion ORDER BY nombre');
   const allExtras = await query('SELECT id,nombre,precio,descripcion FROM servicios_adicionales ORDER BY nombre');
   const allDiscounts = await query('SELECT id,nombre,tipo,valor FROM descuentos WHERE activo=1 OR id=? ORDER BY activo DESC,nombre',[Number(order.descuento_id)||0]);
@@ -1009,7 +1067,7 @@ async function notificationsPage(req, res) {
     if (form.get('action') === 'read_all') await query("UPDATE notificaciones SET leida=1,fecha_leida=NOW() WHERE leida=0 AND tipo IN ('entrega','pago','pago_retrasado')");
     return redirect(res,'/admin/notificaciones.php');
   }
-  const rows = await query("SELECT n.*,COALESCE(p.cliente_nombre_snapshot,c.nombre) cliente_nombre,p.nombre_evento FROM notificaciones n LEFT JOIN pedidos p ON p.id=n.pedido_id LEFT JOIN clientes c ON c.id=p.cliente_id WHERE n.tipo IN ('entrega','pago','pago_retrasado') ORDER BY n.fecha_creacion DESC");
+  const rows = await query("SELECT n.*,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,p.nombre_evento FROM notificaciones n LEFT JOIN pedidos p ON p.id=n.pedido_id LEFT JOIN clientes c ON c.id=p.cliente_id WHERE n.tipo IN ('entrega','pago','pago_retrasado') ORDER BY n.fecha_creacion DESC");
   const cards = rows.map(n=>`<a class="notification-card ${n.leida?'read':'unread'}" href="${esc(n.link||'#')}"><span class="notification-icon ${n.tipo}">${n.tipo==='entrega'?'E':'$'}</span><div><b>${esc(n.mensaje)}</b><small>${new Date(n.fecha_creacion).toLocaleString('es-MX')}</small></div><em>${n.leida?'Leída':'Nueva'}</em></a>`).join('') || '<p class="empty-state">No hay recordatorios pendientes.</p>';
   const content = `<div class="page-heading split"><div><p class="eyebrow">RECORDATORIOS</p><h1>Notificaciones</h1><p>Entregas próximas y pagos pendientes.</p></div><form method="POST"><input type="hidden" name="action" value="read_all"><button class="btn btn-secondary">Marcar todas como leídas</button></form></div><div class="notification-list">${cards}</div>`;
   html(res,layout('Notificaciones',content,true,await unread()));
@@ -1507,20 +1565,24 @@ async function orderDesignImageResponse(res,url) {
 async function adminHandler(req, res, url) {
   if (url.pathname.endsWith('/logout.php')) return redirect(res,'/admin/login.php',{'Set-Cookie':clearCookie()});
   const current=requireAdmin(req,res); if(!current)return;
-  const activeUser=await one('SELECT activo FROM administradores WHERE username=?',[current.user]);
+  const activeUser=await one('SELECT activo,rol FROM administradores WHERE username=?',[current.user]);
   if(!activeUser||Number(activeUser.activo)===0)return redirect(res,'/admin/login.php',{'Set-Cookie':clearCookie()});
   const page=url.pathname.split('/').pop();
-  if(page==='desbloquear.php')return unlockSectionPage(req,res,url,current);
-  const protectedSection=sectionForPage(page);
-  if(protectedSection&&!await sectionIsUnlocked(req,protectedSection,current.user)){
-    const returnTo=encodeURIComponent(`${url.pathname}${url.search}`);
-    return redirect(res,`/admin/desbloquear.php?section=${protectedSection}&return=${returnTo}`);
+  accessContext.enterWith(activeUser.rol);
+  if (page==='desbloquear.php') return redirect(res,'/admin/');
+  if (!canAccess(activeUser.rol,sectionForPage(page))) {
+    return html(res,layout('Acceso restringido','<div class="card"><h1>Acceso restringido</h1><p>Tu rol no tiene acceso a este apartado.</p></div>',true),403);
   }
+  return dispatchAdmin(req,res,url,current,page);
+}
+
+async function dispatchAdmin(req,res,url,current,page) {
   if (!page) return dashboard(res,url);
   if (page==='administracion.php') return administrationPage(req,res,url,current);
   if (page==='clientes.php') return clientsPage(req,res,url);
   if (page==='invitaciones.php') return invitationsPage(req,res);
   if (page==='descuentos.php') return discountsPage(req,res);
+  if (page==='cotizaciones.php') return quotesPage(req,res,url);
   if (page==='pedidos.php') return ordersPage(req,res,url);
   if (page==='pagos.php') return paymentsPage(req,res,url);
   if (page==='historial_pagos.php') return paymentHistoryPage(req,res,url);
@@ -1552,7 +1614,7 @@ export default async function handler(req,res) {
     if (url.pathname==='/' || url.pathname==='/index.php') return session(req)?.user ? redirect(res,'/admin/') : login(req,res);
     if (url.pathname==='/admin') return redirect(res,'/admin/');
     if (url.pathname==='/admin/login.php') return session(req)?.user && req.method==='GET' ? redirect(res,'/admin/') : login(req,res);
-    if (url.pathname.startsWith('/admin/')) return adminHandler(req,res,url);
+    if (url.pathname.startsWith('/admin/')) return accessContext.run(null,()=>adminHandler(req,res,url));
     return redirect(res,'/');
   } catch(error) {
     console.error('[admin] request failed',error);
