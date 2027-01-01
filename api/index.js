@@ -11,6 +11,17 @@ const SITE_URL = `https://${CANONICAL_HOST}/`;
 const SOCIAL_IMAGE_URL = `https://${CANONICAL_HOST}/img/sello-etiqueta-frambuesa.png`;
 const accessContext = new AsyncLocalStorage();
 let pool;
+let quoteCleanupAfter = 0;
+async function purgeExpiredQuotes() {
+  if (Date.now() < quoteCleanupAfter) return;
+  quoteCleanupAfter = Date.now() + 60 * 60 * 1000;
+  try {
+    await query('DELETE FROM cotizaciones WHERE creada <= NOW() - INTERVAL 20 DAY');
+  } catch (error) {
+    quoteCleanupAfter = 0;
+    console.error('[cotizaciones] No se pudo ejecutar la limpieza',error.code);
+  }
+}
 let snapshotSchemaPromise;
 let portalSchemaPromise;
 function db() {
@@ -317,6 +328,8 @@ async function ensurePortalSchema() {
       if(!notificationOrderColumn.length)await conn.query("ALTER TABLE `notificaciones` ADD COLUMN `pedido_id` INT UNSIGNED NULL AFTER `id`, ADD COLUMN `tipo` VARCHAR(40) NULL AFTER `pedido_id`");
       const [notificationOrderIndex]=await conn.query("SHOW INDEX FROM `notificaciones` WHERE Key_name='uq_notificaciones_pedido_tipo'");
       if(!notificationOrderIndex.length)await conn.query("ALTER TABLE `notificaciones` ADD UNIQUE INDEX `uq_notificaciones_pedido_tipo` (`pedido_id`,`tipo`)");
+      const [expenseOrder] = await conn.query("SHOW COLUMNS FROM gastos LIKE 'pedido_id'");
+      if (!expenseOrder.length) await conn.query('ALTER TABLE gastos ADD COLUMN pedido_id INT UNSIGNED NULL, ADD INDEX idx_gastos_pedido (pedido_id)');
       const [expenseFrequency]=await conn.query("SHOW COLUMNS FROM `gastos` LIKE 'frecuencia'");
       if(!String(expenseFrequency[0]?.Type||'').includes("'anual'"))await conn.query("ALTER TABLE `gastos` MODIFY `frecuencia` ENUM('unica','mensual','anual') NOT NULL DEFAULT 'unica'");
       await conn.query(`CREATE TABLE IF NOT EXISTS descuentos (
@@ -388,6 +401,10 @@ function requireAdmin(req, res) {
   return current;
 }
 
+function passwordField(name,label,autocomplete='new-password') {
+  return `<label>${label}<input name="${name}" type="password" autocomplete="${autocomplete}" required></label><button type="button" class="btn btn-secondary" aria-label="Mostrar contraseña" aria-pressed="false" onclick="const p=this.previousElementSibling.querySelector('input');const visible=p.type==='password';p.type=visible?'text':'password';this.setAttribute('aria-pressed',visible);this.setAttribute('aria-label',visible?'Ocultar contraseña':'Mostrar contraseña')">👁</button>`;
+}
+
 async function login(req, res) {
   let error = '';
   if (req.method === 'POST') {
@@ -398,7 +415,7 @@ async function login(req, res) {
     if (valid) return redirect(res, '/admin/', { 'Set-Cookie':sessionCookie(form.get('username')) });
     error = 'Usuario o contraseña incorrectos.';
   }
-  html(res, layout('Acceso administrativo', `<div class="login-container"><div class="card login-card"><p class="eyebrow">ACCESO PRIVADO</p><h2>DULCE CAPRICHO</h2><p class="login-copy">Ingresa tus credenciales para acceder.</p>${error ? `<p class="error">${error}</p>` : ''}<form method="POST"><label>Usuario<input name="username" placeholder="Tu usuario" autocomplete="username" required></label><label>Contraseña<input name="password" type="password" placeholder="Tu contraseña" autocomplete="current-password" required></label><button class="btn btn-primary">Iniciar sesión</button></form></div></div>`));
+  html(res, layout('Acceso administrativo', `<div class="login-container"><div class="card login-card"><p class="eyebrow">ACCESO PRIVADO</p><h2>DULCE CAPRICHO</h2><p class="login-copy">Ingresa tus credenciales para acceder.</p>${error ? `<p class="error">${error}</p>` : ''}<form method="POST"><label>Usuario<input name="username" placeholder="Tu usuario" autocomplete="username" required></label>${passwordField('password','Contraseña','current-password')}<button class="btn btn-primary">Iniciar sesión</button></form></div></div>`));
 }
 
 async function verifyCurrentPassword(username,password) {
@@ -407,41 +424,52 @@ async function verifyCurrentPassword(username,password) {
 }
 
 async function administrationPage(req,res,url,current) {
-  const roles = { administrador:'Administrador', manager:'Manager', empleado:'Empleado' };
+  const roles = {administrador:'Administrador',manager:'Manager',empleado:'Empleado'};
+  const passwordAllowed = value => value.length>=8 && Buffer.byteLength(value)<=72 && /\p{Lu}/u.test(value) && /\p{Ll}/u.test(value) && /[^\p{L}\p{N}\s]/u.test(value);
   let error = '';
-  if (req.method === 'POST') {
-    const form = await formBody(req);
-    const username = String(form.get('username') || '').trim();
-    const previous = String(form.get('previous') || '');
-    const role = form.get('role');
-    const password = String(form.get('password') || '');
-    if (!/^[\p{L}\p{N}_.-]{1,100}$/u.test(username)) error = 'Nombre de usuario inválido.';
-    else if (!['manager','empleado'].includes(role)) error = 'Rol inválido.';
-    else if (previous && previous.toLowerCase() === current.user.toLowerCase()) error = 'No puedes modificar tu propia cuenta aquí.';
-    else if ((!previous || password) && password.length < 8) error = 'La contraseña debe tener al menos ocho caracteres.';
+  if (req.method==='POST') {
+    const form=await formBody(req);
+    const action=form.get('action'), username=String(form.get('username')||'').trim();
+    const password=String(form.get('password')||''), role=form.get('role');
+    const target=await one('SELECT id,username,rol,password FROM administradores WHERE username=?',[String(form.get('target')||'')]);
+    const admin=await one("SELECT password FROM administradores WHERE username=? AND rol='administrador' AND activo=1",[current.user]);
+    if (!admin || !await passwordMatches(String(form.get('admin_password')||''),admin.password)) error='La contraseña del administrador es incorrecta.';
+    else if (action!=='create' && (!target || target.rol==='administrador')) error='No se puede modificar esa cuenta.';
+    else if (['create','rename'].includes(action) && !/^[\p{L}\p{N}_.-]{1,100}$/u.test(username)) error='Nombre de usuario inválido.';
+    else if (['create','role'].includes(action) && !['manager','empleado'].includes(role)) error='Rol inválido.';
+    else if (['create','password'].includes(action) && !passwordAllowed(password)) error='Usa al menos 8 caracteres, una mayúscula, una minúscula y un carácter especial.';
+    else if (action==='password' && await passwordMatches(password,target.password)) error='La nueva contraseña debe ser distinta de la actual.';
+    else if (action==='state' && !['1','0','delete'].includes(form.get('active'))) error='Estado inválido.';
+    else if (action==='state' && form.get('active')==='delete' && form.get('confirmation')!==`Deseo eliminar el usuario ${target.username}`) error='Escribe exactamente la frase de confirmación.';
     else {
       try {
-        if (!previous) {
-          await query('INSERT INTO administradores(username,password,activo,rol) VALUES(?,?,1,?)',[username,await bcrypt.hash(password,12),role]);
-        } else {
-          const active = form.get('active') === '1' ? 1 : 0;
-          const result = password
-            ? await query("UPDATE administradores SET username=?,activo=?,rol=?,password=? WHERE username=? AND rol<>'administrador'",[username,active,role,await bcrypt.hash(password,12),previous])
-            : await query("UPDATE administradores SET username=?,activo=?,rol=? WHERE username=? AND rol<>'administrador'",[username,active,role,previous]);
-          if (!result.affectedRows) error = 'No se encontró una cuenta editable.';
-        }
-        if (!error) return redirect(res,'/admin/administracion.php?guardado=1');
-      } catch (err) {
-        if (err.code !== 'ER_DUP_ENTRY') throw err;
-        error = 'Ya existe un usuario con ese nombre.';
+        if(action==='create') await query('INSERT INTO administradores(username,password,activo,rol) VALUES(?,?,1,?)',[username,await bcrypt.hash(password,12),role]);
+        else if(action==='rename') await query("UPDATE administradores SET username=? WHERE id=? AND rol<>'administrador'",[username,target.id]);
+        else if(action==='role') await query("UPDATE administradores SET rol=? WHERE id=? AND rol<>'administrador'",[role,target.id]);
+        else if(action==='password') await query("UPDATE administradores SET password=? WHERE id=? AND rol<>'administrador'",[await bcrypt.hash(password,12),target.id]);
+        else if(action==='state' && form.get('active')==='delete') await query("DELETE FROM administradores WHERE id=? AND rol<>'administrador'",[target.id]);
+        else if(action==='state') await query("UPDATE administradores SET activo=? WHERE id=? AND rol<>'administrador'",[Number(form.get('active')),target.id]);
+        else error='Acción inválida.';
+        if(!error)return redirect(res,'/admin/administracion.php?guardado=1');
+      } catch(err) {
+        if(err.code!=='ER_DUP_ENTRY')throw err;
+        error='Ya existe un usuario con ese nombre.';
       }
     }
   }
-  const users = await query('SELECT username,activo,rol FROM administradores ORDER BY username');
-  const roleOptions = selected => ['manager','empleado'].map(role=>`<option value="${role}" ${selected===role?'selected':''}>${roles[role]}</option>`).join('');
-  const cards = users.map(user=>`<article class="portal-user-card"><h3>${esc(user.username)}</h3><p>${roles[user.rol]} · ${user.activo?'Activo':'Desactivado'}</p>${user.rol==='administrador'?'':`<form method="POST" class="order-form compact"><input type="hidden" name="previous" value="${esc(user.username)}"><label>Nombre de usuario<input name="username" value="${esc(user.username)}" required></label><label>Rol<select name="role">${roleOptions(user.rol)}</select></label><label>Nueva contraseña (opcional)<input type="password" name="password" autocomplete="new-password" minlength="8"></label><label>Estado<select name="active"><option value="1" ${user.activo?'selected':''}>Activo</option><option value="0" ${user.activo?'':'selected'}>Desactivado</option></select></label><button class="btn btn-primary">Guardar cambios</button></form>`}</article>`).join('');
-  const notice = error ? `<p class="error-banner">${esc(error)}</p>` : url.searchParams.has('guardado') ? '<p class="success-banner">Usuario guardado.</p>' : '';
-  html(res,layout('Administración',`<div class="page-heading"><h1>Administración</h1></div>${notice}<section class="card"><h2>Registrar usuario</h2><form method="POST" class="order-form compact"><label>Nombre de usuario<input name="username" required></label><label>Rol<select name="role">${roleOptions('empleado')}</select></label><label>Contraseña<input type="password" name="password" autocomplete="new-password" minlength="8" required></label><button class="btn btn-primary">Crear usuario</button></form></section><section class="card"><h2>Usuarios</h2><div class="portal-users-grid">${cards}</div></section>`,true,await unread()));
+  const users=await query('SELECT username,activo,rol FROM administradores ORDER BY username');
+  const roleOptions=selected=>['manager','empleado'].map(role=>`<option value="${role}" ${selected===role?'selected':''}>${roles[role]}</option>`).join('');
+  const authorize=()=>passwordField('admin_password','Tu contraseña de administrador','current-password');
+  const editor=(user,action,title,fields)=>`<details><summary class="btn btn-secondary">${title}</summary><form method="POST"><input type="hidden" name="target" value="${esc(user.username)}"><input type="hidden" name="action" value="${action}">${fields}${authorize()}<button class="btn btn-primary">Guardar cambios</button></form></details>`;
+  const cards=users.map(user=>`<article class="portal-user-card"><h3>Usuario: ${esc(user.username)}</h3><p><span class="status paid">${roles[user.rol]||'Empleado'}</span> <span class="status ${user.activo?'paid':'pending'}">${user.activo?'Activo':'Desactivado'}</span></p>${user.rol==='administrador'?'':[
+    editor(user,'rename','Editar usuario',`<label>Nombre de usuario<input name="username" value="${esc(user.username)}" required></label>`),
+    editor(user,'role','Editar rol del usuario',`<label>Rol<select name="role">${roleOptions(user.rol)}</select></label>`),
+    editor(user,'state','Editar estado','<label>Estado<select name="active"><option value="1">Activar</option><option value="0">Desactivar</option></select></label>'),
+    editor(user,'password','Crear nueva contraseña',passwordField('password','Nueva contraseña')),
+    `<details><summary class="btn btn-secondary">Eliminar usuario</summary><form method="POST"><input type="hidden" name="action" value="state"><input type="hidden" name="active" value="delete"><input type="hidden" name="target" value="${esc(user.username)}"><label>Escribe «Deseo eliminar el usuario ${esc(user.username)}»<input name="confirmation" required autocomplete="off"></label>${authorize()}<button class="btn btn-danger">Eliminar</button></form></details>`
+  ].join('')}</article>`).join('');
+  const notice=error?`<p class="error-banner">${esc(error)}</p>`:url.searchParams.has('guardado')?'<p class="success-banner">Cambio guardado.</p>':'';
+  html(res,layout('Administración',`<div class="page-heading"><h1>Administración</h1></div>${notice}<section class="card"><details><summary class="btn btn-primary">Registrar usuario</summary><form method="POST" class="order-form compact"><input type="hidden" name="action" value="create"><label>Nombre de usuario<input name="username" required></label><label>Rol<select name="role">${roleOptions('empleado')}</select></label>${passwordField('password','Contraseña')}${authorize()}<button class="btn btn-primary">Crear usuario</button></form></details></section><section class="card"><h2>Usuarios registrados</h2><div class="portal-users-grid">${cards}</div></section>`,true,await unread()));
 }
 
 async function syncReminders() {
@@ -542,9 +570,16 @@ async function quotesPage(req,res,url) {
   const products = await query('SELECT id,nombre,precio_base,caracteristicas FROM tipo_pastel ORDER BY nombre');
   const services = await query('SELECT id,nombre,precio FROM servicios_adicionales ORDER BY nombre');
   const discounts = await query('SELECT id,nombre,tipo,valor FROM descuentos WHERE activo=1 ORDER BY nombre');
+  const editId = Number(url.searchParams.get('editar'));
+  const editing = editId ? await one("SELECT datos FROM cotizaciones WHERE id=? AND JSON_EXTRACT(datos,'$.pedido_id') IS NULL",[editId]) : null;
+  const draft = editing ? JSON.parse(editing.datos) : {};
   let error = '';
   if (req.method === 'POST') {
     const form = await formBody(req);
+    if (form.get('action')==='eliminar') {
+      await query("DELETE FROM cotizaciones WHERE id=? AND JSON_EXTRACT(datos,'$.pedido_id') IS NULL",[Number(form.get('id'))]);
+      return redirect(res,'/admin/cotizaciones.php');
+    }
     if (form.get('action')==='contratar') {
       const conn = await db().getConnection();
       const id = Number(form.get('id'));
@@ -590,6 +625,8 @@ async function quotesPage(req,res,url) {
       }
     }
     const data = Object.fromEntries(fields.map(([key])=>[key,String(form.get(key)||'').trim()]));
+    if(form.get('sin_email')==='1') data.email='';
+    const validEmail=form.get('sin_email')==='1'||/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email);
     data.cortesia = form.get('cortesia') === '1';
     const product = products.find(item=>item.nombre===data.producto);
     const selectedServices = [...new Set(form.getAll('servicio'))].map(id=>services.find(item=>String(item.id)===id)).filter(Boolean);
@@ -602,44 +639,48 @@ async function quotesPage(req,res,url) {
     data.promocion = data.cortesia ? null : discount;
     data.servicios = data.cortesia ? [] : selectedServices;
     const design = String(form.get('diseno_imagen_data')||'');
-    if (!product || data.cliente.length>100 || data.apellidos.length>100 || data.telefono.length>20 || data.email.length>100 || data.evento.length>150 || fields.some(([key])=>data[key].length>4000 || (!optional.has(key) && !data[key])) ||
+    if (!validEmail || !product || data.cliente.length>100 || data.apellidos.length>100 || data.telefono.length>20 || data.email.length>100 || data.evento.length>150 || fields.some(([key])=>data[key].length>4000 || (!optional.has(key) && !data[key])) ||
         !/^\d{1,9}(\.\d{1,2})?$/.test(data.total) ||
         (data.descuento && !/^\d{1,9}(\.\d{1,2})?$/.test(data.descuento)) ||
         (design && (design.length>4200000 || !/^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/.test(design)))) {
       error = 'Revisa los datos de la cotización y el formato de la imagen.';
     } else {
       data.diseno = design;
-      await query('INSERT INTO cotizaciones(datos) VALUES(?)',[JSON.stringify(data)]);
+      if (editId) {
+        if (!editing) return redirect(res,'/admin/cotizaciones.php?error=edicion');
+        data.diseno ||= draft.diseno || '';
+        await query("UPDATE cotizaciones SET datos=? WHERE id=? AND JSON_EXTRACT(datos,'$.pedido_id') IS NULL",[JSON.stringify(data),editId]);
+      } else await query('INSERT INTO cotizaciones(datos) VALUES(?)',[JSON.stringify(data)]);
       return redirect(res,'/admin/cotizaciones.php?guardada=1');
     }
   }
   const id = Number(url.searchParams.get('id'));
   const selected = id ? await one('SELECT datos,DATE_ADD(creada,INTERVAL 7 DAY) vence, NOW()>=DATE_ADD(creada,INTERVAL 7 DAY) vencida FROM cotizaciones WHERE id=?',[id]) : null;
   const data = selected ? JSON.parse(selected.datos) : null;
-  const quotes = await query(`SELECT id,JSON_UNQUOTE(JSON_EXTRACT(datos,'$.cliente')) cliente,
+  const quotes = await query(`SELECT id,JSON_EXTRACT(datos,'$.pedido_id') pedido_id,JSON_UNQUOTE(JSON_EXTRACT(datos,'$.cliente')) cliente,
     JSON_UNQUOTE(JSON_EXTRACT(datos,'$.producto')) producto,
     JSON_UNQUOTE(JSON_EXTRACT(datos,'$.total')) total FROM cotizaciones ORDER BY id DESC LIMIT 100`);
   const controls = fields.map(([key,label,type])=>`<label>${label}${key==='producto'
-    ? `<input name="producto" list="quote-products" required><datalist id="quote-products">${products.map(item=>`<option value="${esc(item.nombre)}"></option>`).join('')}</datalist>`
-    : key==='adicionales' ? `<input type="search" data-service-search placeholder="Buscar servicio"><div class="check-grid">${services.map(item=>`<label data-quote-service><input type="checkbox" name="servicio" value="${item.id}" data-price="${Number(item.precio)}">${esc(item.nombre)}</label>`).join('')}</div>`
-    : key==='descuento' ? `<input name="descuento_nombre" list="quote-discounts" placeholder="Buscar descuento"><datalist id="quote-discounts">${discounts.map(item=>`<option value="${esc(item.nombre)}" data-id="${item.id}" data-kind="${esc(item.tipo)}" data-value="${Number(item.valor)}"></option>`).join('')}</datalist><input type="hidden" name="descuento_id">`
+    ? `<input name="producto" list="quote-products" value="${esc(draft.producto)}" required><datalist id="quote-products">${products.map(item=>`<option value="${esc(item.nombre)}"></option>`).join('')}</datalist>`
+    : key==='adicionales' ? `<input type="search" data-service-search placeholder="Buscar servicio"><div class="check-grid">${services.map(item=>`<label data-quote-service><input type="checkbox" name="servicio" value="${item.id}" data-price="${Number(item.precio)}" ${draft.servicios?.some(service=>service.id===item.id)?'checked':''}>${esc(item.nombre)}</label>`).join('')}</div>`
+    : key==='descuento' ? `<input name="descuento_nombre" value="${esc(draft.promocion?.nombre)}" list="quote-discounts" placeholder="Buscar descuento"><datalist id="quote-discounts">${discounts.map(item=>`<option value="${esc(item.nombre)}" data-id="${item.id}" data-kind="${esc(item.tipo)}" data-value="${Number(item.valor)}"></option>`).join('')}</datalist><input type="hidden" name="descuento_id">`
     : key==='total' || key==='liquidacion' ? `<input name="${key}" readonly>` : type==='textarea'
-    ? `<textarea name="${key}" maxlength="4000"></textarea>`
-    : `<input name="${key}" type="${type}" ${type==='number'?'min="0" step="0.01"':''} ${optional.has(key)?'':'required'}>`}</label>`).join('');
-  const rows = quotes.map(quote=>`<tr><td>${esc(quote.cliente)}</td><td>${esc(quote.producto)}</td><td>${money(quote.total)}</td><td><a class="btn btn-secondary" href="?id=${quote.id}">Ver cotización</a></td></tr>`).join('');
+    ? `<textarea name="${key}" maxlength="4000">${esc(draft[key])}</textarea>`
+    : `<input name="${key}" value="${esc(draft[key])}" type="${type}" ${type==='number'?'min="0" step="0.01"':''} ${optional.has(key)?'':'required'}>`}</label>`).join('');
+  const rows = quotes.map(quote=>`<tr><td>${esc(quote.cliente)}</td><td>${esc(quote.producto)}</td><td>${money(quote.total)}</td><td><a class="btn btn-secondary" href="?id=${quote.id}">Ver cotización</a>${quote.pedido_id?'':` <a class="btn btn-secondary" href="?editar=${quote.id}">Editar</a><form method="POST" onsubmit="return confirm(\'¿Eliminar esta cotización?\')"><input type="hidden" name="action" value="eliminar"><input type="hidden" name="id" value="${quote.id}"><button class="btn btn-danger">Eliminar</button></form>`}</td></tr>`).join('');
   const details = data ? `<section class="card summary-card"><h2>Cotización #${id}</h2><dl>${fields.map(([key,label])=>`<div><dt>${label}</dt><dd>${esc(data[key] || 'Sin dato')}</dd></div>`).join('')}<div><dt>Cortesía</dt><dd>${data.cortesia?'Sí':'No'}</dd></div></dl>${data.diseno?`<img class="order-design-thumbnail" src="${esc(data.diseno)}" alt="Diseño de la cotización">`:''}</section>` : '';
   const contract = data?.pedido_id ? `<p><a class="btn btn-secondary" href="/admin/ver_pedido.php?id=${Number(data.pedido_id)}">Ver pedido contratado</a></p>` :
     data?.catalogo && !selected.vencida ? `<form method="POST"><input type="hidden" name="action" value="contratar"><input type="hidden" name="id" value="${id}"><button class="btn btn-primary">Contratar</button></form>` : '';
   const notice = error ? `<p class="error-banner">${error}</p>` : url.searchParams.has('error') ? '<p class="error-banner">Esta cotización ya no puede contratarse. Registra una nueva.</p>' : url.searchParams.has('guardada') ? '<p class="success-banner">Cotización guardada.</p>' : '';
   html(res,layout('Cotizaciones',`<div class="page-heading"><h1>Cotizaciones</h1></div>${notice}${details}${contract}
-    <section class="card"><h2>Nueva cotización</h2><p>Vigencia: 7 días desde su registro.</p>${selected?`<p>Vence el ${displayDate(selected.vence)} · ${selected.vencida?'Vencida':'Vigente'}</p>`:''}<form method="POST" class="order-form compact order-image-form" id="quote-form">${controls}
+    <section class="card"><h2>${editing?'Editar cotización':'Nueva cotización'}</h2><p>Vigencia: 7 días desde su registro.</p>${selected?`<p>Vence el ${displayDate(selected.vence)} · ${selected.vencida?'Vencida':'Vigente'}</p>`:''}<form method="POST" class="order-form compact order-image-form" id="quote-form">${controls}<label class="client-no-email"><input type="checkbox" name="sin_email" value="1" ${editing&&!draft.email?'checked':''}><span><b>Cliente sin correo electrónico</b><small>Podrás registrar el cliente únicamente con su teléfono.</small></span></label>
     <label class="wide order-design-upload">Foto del diseño<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" data-order-design-file><input type="hidden" name="diseno_imagen_data" data-order-design-data><input type="hidden" data-order-design-name><img data-order-design-preview alt="Vista previa del diseño" hidden></label>
-    <label class="courtesy-option"><input type="checkbox" name="cortesia" value="1">Cortesía</label>
+    <label class="courtesy-option"><input type="checkbox" name="cortesia" value="1" ${draft.cortesia?'checked':''}>Cortesía</label>
     <button class="btn btn-primary">Guardar cotización</button></form></section>
     <section class="card"><h2>Cotizaciones registradas</h2><div class="table-scroll"><table class="data-table"><thead><tr><th>Cliente</th><th>Pastel o postre</th><th>Total</th><th>Acción</th></tr></thead><tbody>${rows || '<tr><td colspan="4">Sin cotizaciones registradas.</td></tr>'}</tbody></table></div></section>
     <script>(()=>{const form=document.getElementById('quote-form'),fields=form.elements;
     const products=new Map(${JSON.stringify(products.map(item=>[item.nombre,[Number(item.precio_base),item.caracteristicas]])).replaceAll('<','\\u003c')});
-    const calculate=()=>{const product=products.get(fields.producto.value),base=product?.[0]||0;
+    const calculate=()=>{fields.email.disabled=fields.sin_email.checked;fields.email.required=!fields.sin_email.checked;const product=products.get(fields.producto.value),base=product?.[0]||0;
     const discount=[...document.querySelectorAll('#quote-discounts option')].find(option=>option.value===fields.descuento_nombre.value);
     fields.descuento_id.value=discount?.dataset.id||'';
     const value=Number(discount?.dataset.value||0), reduction=discount?.dataset.kind==='porcentaje'?base*Math.min(value,100)/100:Math.min(base,value);
@@ -649,7 +690,7 @@ async function quotesPage(req,res,url) {
     fields.liquidacion.value=fields.fecha_evento.value&&fields.hora_evento.value?fields.fecha_evento.value+' '+String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0'):'';
     fields.producto.setCustomValidity(product?'':'Selecciona un pastel o postre del catálogo.');
     fields.descuento_nombre.setCustomValidity(fields.descuento_nombre.value&&!discount?'Selecciona un descuento registrado.':'');};
-    let previous='';fields.producto.addEventListener('change',()=>{const description=products.get(fields.producto.value)?.[1]||'';const current=fields.descripcion.value;fields.descripcion.value=[description,previous&&current.startsWith(previous)?current.slice(previous.length).trim():current].filter(Boolean).join(String.fromCharCode(10));previous=description;calculate()});
+    fields.producto.addEventListener('change',()=>{fields.descripcion.value=products.get(fields.producto.value)?.[1]||'';calculate()});
     form.addEventListener('input',calculate);form.querySelector('[data-service-search]').addEventListener('input',event=>{const search=event.target.value.toLowerCase();form.querySelectorAll('[data-quote-service]').forEach(label=>label.hidden=!label.textContent.toLowerCase().includes(search))});calculate()})();
     </script>${orderImageUploadScript()}`,true,await unread()));
 }
@@ -1206,21 +1247,20 @@ async function financesPage(req,res,url,current) {
   let error='',success='';
   if(req.method==='POST'){
     const form=await formBody(req),action=form.get('action');
-    if(action==='create_expense'){
+    if(action==='create_expense'||action==='edit_expense'){
       const concept=String(form.get('concepto')||'').trim(),amount=Number(form.get('monto')),frequency=['mensual','anual'].includes(form.get('frecuencia'))?form.get('frecuencia'):'unica';
       const start=String(form.get('fecha_inicio')||''),end=frequency!=='unica'&&form.get('fecha_fin')?String(form.get('fecha_fin')):null;
-      if(!concept||!start||!(amount>0))error='Completa el concepto, monto y fecha del gasto.';
+      const orderId=form.get('origen')==='pedido'?Number(form.get('pedido_id')):null;
+      if(form.get('origen')==='pedido' && (!orderId || !await one('SELECT id FROM pedidos WHERE id=?',[orderId])))error='Selecciona un pedido válido.';
+      else if(!concept||!start||!(amount>0))error='Completa el concepto, monto y fecha del gasto.';
       else if(end&&end<start)error='La fecha final no puede ser anterior a la fecha inicial.';
-      else { await query('INSERT INTO gastos(concepto,monto,frecuencia,fecha_inicio,fecha_fin,activo,creado_por) VALUES(?,?,?,?,?,1,?)',[concept,amount,frequency,start,end,current.user]); success='Gasto registrado correctamente.'; }
-    } else if(action==='toggle_expense'){
-      const id=Number(form.get('id')),expense=await one('SELECT activo,frecuencia FROM gastos WHERE id=?',[id]);
-      if(expense){
-        if(Number(expense.activo))await query("UPDATE gastos SET activo=0,fecha_fin=IF(frecuencia IN ('mensual','anual'),COALESCE(fecha_fin,CURDATE()),fecha_fin) WHERE id=?",[id]);
-        else await query("UPDATE gastos SET activo=1,fecha_fin=IF(frecuencia IN ('mensual','anual'),NULL,fecha_fin) WHERE id=?",[id]);
-        success='Estado del gasto actualizado.';
+      else {
+        if(action==='edit_expense') await query('UPDATE gastos SET concepto=?,monto=?,frecuencia=?,fecha_inicio=?,fecha_fin=?,pedido_id=?,activo=1 WHERE id=?',[concept,amount,frequency,start,end,orderId,Number(form.get('id'))]);
+        else await query('INSERT INTO gastos(concepto,monto,frecuencia,fecha_inicio,fecha_fin,activo,creado_por,pedido_id) VALUES(?,?,?,?,?,1,?,?)',[concept,amount,frequency,start,end,current.user,orderId]);
+        return redirect(res,'/admin/finanzas.php');
       }
     } else if(action==='delete_expense'){
-      await query('DELETE FROM gastos WHERE id=?',[Number(form.get('id'))]); success='Gasto eliminado.';
+      await query('DELETE FROM gastos WHERE id=?',[Number(form.get('id'))]); return redirect(res,'/admin/finanzas.php');
     }
   }
   const month=monthKey(url.searchParams.get('mes')),year=yearKey(url.searchParams.get('anio')||month.slice(0,4));
@@ -1229,10 +1269,30 @@ async function financesPage(req,res,url,current) {
   const monthOptions=Array.from({length:24},(_,index)=>{const date=new Date();date.setMonth(date.getMonth()-index);const key=date.toISOString().slice(0,7),label=date.toLocaleDateString('es-MX',{month:'long',year:'numeric'});return `<option value="${key}" ${key===month?'selected':''}>${esc(label)}</option>`}).join('');
   const yearOptions=Array.from({length:8},(_,index)=>String(new Date().getFullYear()-index)).map(value=>`<option value="${value}" ${value===year?'selected':''}>${value}</option>`).join('');
   const annualRows=annual.rows.map(row=>`<tr><td class="capitalize">${esc(row.label)}</td><td>${money(row.income)}</td><td>${money(row.expense)}</td><td class="financial-result ${row.net>=0?'positive':'negative'}">${money(row.net)}</td></tr>`).join('');
-  const expenseRows=allExpenses.map(expense=>`<tr><td>${esc(expense.concepto)}</td><td>${money(expense.monto)}</td><td>${expense.frecuencia==='mensual'?'Mensualidad':expense.frecuencia==='anual'?'Anualmente':'Una ocasión'}</td><td>${displayDate(expense.fecha_inicio)}</td><td>${expense.fecha_fin?displayDate(expense.fecha_fin):'Sin fecha final'}</td><td><span class="status ${Number(expense.activo)?'paid':'pending'}">${Number(expense.activo)?'Activo':'Inactivo'}</span></td><td><div class="admin-row-actions"><form method="POST"><input type="hidden" name="action" value="toggle_expense"><input type="hidden" name="id" value="${expense.id}"><button class="btn btn-secondary">${Number(expense.activo)?'Desactivar':'Activar'}</button></form><form method="POST" onsubmit="return confirm('¿Eliminar este gasto?')"><input type="hidden" name="action" value="delete_expense"><input type="hidden" name="id" value="${expense.id}"><button class="btn btn-danger">Eliminar</button></form></div></td></tr>`).join('');
+  const orderNames=await query(`SELECT p.id,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,p.nombre_evento,
+    COALESCE((SELECT SUM(monto) FROM pagos WHERE pedido_id=p.id),0) recibido
+    FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id ORDER BY cliente_nombre,p.id DESC`);
+  const orderLabel=order=>`${order.cliente_nombre} · ${order.nombre_evento||'Evento'} · #${order.id}`;
+  const orderChoices=`<datalist id="expense-orders">${orderNames.map(order=>`<option value="${esc(orderLabel(order))}" data-id="${order.id}"></option>`).join('')}</datalist>`;
+  const originFields=(id=null)=>`<label>Origen<select name="origen"><option value="externo">Externo</option><option value="pedido" ${id?'selected':''}>Pedido</option></select></label><label data-order-picker ${id?'':'hidden'}>Buscar pedido por nombre del cliente<input list="expense-orders" placeholder="Escribe el nombre del cliente" value="${esc(orderNames.find(order=>order.id===id)?orderLabel(orderNames.find(order=>order.id===id)):'')}"><input type="hidden" name="pedido_id" value="${id||''}"></label>`;
+  const expenseRows=allExpenses.map(expense=>{
+    const completed=expense.frecuencia==='unica'||(expense.fecha_fin&&sqlDate(expense.fecha_fin)<sqlDate(new Date()));
+    const dateInputs=`<label>Fecha inicial<input name="fecha_inicio" type="date" value="${sqlDate(expense.fecha_inicio)}" required></label><label>Fecha de finalización<input name="fecha_fin" type="date" value="${sqlDate(expense.fecha_fin)}"></label>`;
+    return `<tr><td>${esc(expense.concepto)}${expense.pedido_id?` · Pedido #${expense.pedido_id}`:' · Externo'}</td><td>${money(expense.monto)}</td><td>${esc(expense.frecuencia)}</td><td>${displayDate(expense.fecha_inicio)}</td><td>${displayDate(expense.fecha_fin)}</td><td><span class="status ${completed?'paid':'pending'}">${completed?'COMPLETADO':'ACTIVO'}</span></td><td><details><summary class="btn btn-secondary">Editar</summary><form method="POST" data-expense-origin><input type="hidden" name="action" value="edit_expense"><input type="hidden" name="id" value="${expense.id}"><label>Concepto<input name="concepto" value="${esc(expense.concepto)}" required></label><label>Monto<input name="monto" type="number" min="0.01" step="0.01" value="${Number(expense.monto)}" required></label><label>Frecuencia<select name="frecuencia">${['unica','mensual','anual'].map(value=>`<option value="${value}" ${expense.frecuencia===value?'selected':''}>${value}</option>`).join('')}</select></label>${dateInputs}${originFields(expense.pedido_id)}<button class="btn btn-primary">Guardar</button></form></details><form method="POST" onsubmit="return confirm('¿Eliminar este gasto?')"><input type="hidden" name="action" value="delete_expense"><input type="hidden" name="id" value="${expense.id}"><button class="btn btn-danger">Eliminar</button></form></td></tr>`;
+  }).join('')||'<tr><td colspan="7">Sin gastos registrados.</td></tr>';
+  const [yr,mo]=month.split('-').map(Number);
+  const periodStart=month+'-01',periodEnd=sqlDate(new Date(Date.UTC(yr,mo,0)));
+  const totalFor=items=>items.reduce((total,item)=>total+expenseAmountForPeriod(item,periodStart,periodEnd),0);
+  const ordersSummary=orderNames.map(order=>{
+    const expenses=allExpenses.filter(item=>item.pedido_id===order.id);
+    return `<tr><td>${esc(orderLabel(order))}</td><td>${money(order.recibido)}</td><td>${money(totalFor(expenses))}</td></tr>`;
+  }).join('');
+  const external=allExpenses.filter(item=>!item.pedido_id).map(item=>`<tr><td>${esc(item.concepto)}</td><td>${money(totalFor([item]))}</td></tr>`).join('');
+  const breakdown=`<section class="card"><h2>Ingresos recibidos y gastos por pedido</h2><p>Los ingresos muestran lo acumulado y los gastos corresponden al mes seleccionado.</p><div class="table-scroll"><table class="data-table"><thead><tr><th>Pedido</th><th>Recibido acumulado</th><th>Gasto del mes</th></tr></thead><tbody>${ordersSummary}</tbody></table></div><h2>Desglose de gastos externos del mes</h2><div class="table-scroll"><table class="data-table"><thead><tr><th>Concepto</th><th>Monto</th></tr></thead><tbody>${external}</tbody></table></div></section>`;
+  const originScript=`<script>document.querySelectorAll('[data-expense-origin]').forEach(form=>{const picker=form.querySelector('[data-order-picker]'),search=picker.querySelector('input[list]');const sync=()=>{const active=form.elements.origen.value==='pedido';picker.hidden=!active;const option=[...document.querySelectorAll('#expense-orders option')].find(option=>option.value===search.value);form.elements.pedido_id.value=active?option?.dataset.id||'':'';search.setCustomValidity(active&&!option?'Selecciona un pedido registrado.':'')};form.elements.origen.addEventListener('change',sync);search.addEventListener('input',sync);sync()});</script>`;
   const summary=(data,label)=>`<section class="finance-summary"><article><small>INGRESOS ${label}</small><strong>${money(data.totalIncome)}</strong></article><article><small>GASTOS ${label}</small><strong>${money(data.totalExpense)}</strong></article><article class="${data.net>=0?'positive':'negative'}"><small>${data.net>=0?'GANANCIA':'PÉRDIDA'} ${label}</small><strong>${money(data.net)}</strong></article></section>`;
-  const content=`<div class="page-heading split"><div><p class="eyebrow">CONTROL FINANCIERO</p><h1>Finanzas</h1><p>Consulta ingresos recibidos, gastos y el resultado del negocio.</p></div><button type="button" class="btn btn-primary" data-reveal="nuevo-gasto">Registrar gasto</button></div>${error?`<p class="error-banner">${esc(error)}</p>`:''}${success?`<p class="success-banner">${esc(success)}</p>`:''}<section id="nuevo-gasto" class="card reveal-panel" hidden><div class="reveal-panel-heading"><h2>Registro de gasto</h2><button type="button" class="btn btn-secondary" data-close-expense>Cerrar</button></div><form method="POST" class="form-grid"><input type="hidden" name="action" value="create_expense"><label>Concepto<input name="concepto" required></label><label>Monto<input type="number" min="0.01" step="0.01" name="monto" required></label><label>Tipo<select name="frecuencia" data-expense-frequency><option value="unica">Una sola ocasión</option><option value="mensual">Mensualidad</option><option value="anual">Anualmente</option></select></label><label>Fecha inicial<input type="date" name="fecha_inicio" required></label><label data-expense-end hidden>Fecha final (opcional)<input type="date" name="fecha_fin"></label><button class="btn btn-primary">Guardar gasto</button></form></section><section class="card"><div class="finance-filter-heading"><div><p class="eyebrow">RESUMEN MENSUAL</p><h2>Resultado del mes</h2></div><form method="GET" class="finance-filter"><label>Mes<select name="mes">${monthOptions}</select></label><input type="hidden" name="anio" value="${year}"><button class="btn btn-secondary">Consultar</button><a class="btn btn-primary" href="/admin/finanzas_pdf.php?periodo=mensual&mes=${month}">Descargar PDF mensual</a></form></div>${summary(monthly,'DEL MES')}</section><section class="card"><div class="finance-filter-heading"><div><p class="eyebrow">RESUMEN ANUAL</p><h2>Ingresos, gastos y resultado por mes</h2></div><form method="GET" class="finance-filter"><input type="hidden" name="mes" value="${month}"><label>Año<select name="anio">${yearOptions}</select></label><button class="btn btn-secondary">Consultar</button><a class="btn btn-primary" href="/admin/finanzas_pdf.php?periodo=anual&anio=${year}">Descargar PDF anual</a></form></div>${summary(annual,'DEL AÑO')}<div class="table-scroll"><table class="data-table finance-table"><thead><tr><th>Mes</th><th>Ingresos</th><th>Gastos</th><th>Ganancia / pérdida</th></tr></thead><tbody>${annualRows}</tbody></table></div></section><section class="card"><h2>Gastos registrados</h2><div class="table-scroll"><table class="data-table expenses-table"><thead><tr><th>Concepto</th><th>Monto</th><th>Tipo</th><th>Inicio</th><th>Final</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${expenseRows||'<tr><td colspan="7">No hay gastos registrados.</td></tr>'}</tbody></table></div></section><script>(()=>{const panel=document.getElementById('nuevo-gasto'),open=document.querySelector('[data-reveal="nuevo-gasto"]'),close=document.querySelector('[data-close-expense]'),frequency=document.querySelector('[data-expense-frequency]'),end=document.querySelector('[data-expense-end]');const sync=()=>end.hidden=!['mensual','anual'].includes(frequency.value);open?.addEventListener('click',()=>{panel.hidden=false;open.setAttribute('aria-expanded','true');panel.querySelector('input:not([type=hidden])')?.focus()});close?.addEventListener('click',()=>{panel.hidden=true;open.setAttribute('aria-expanded','false');open.focus()});frequency?.addEventListener('change',sync);sync()})();</script>`;
-  html(res,layout('Finanzas',content,true,await unread()));
+  const content=`<div class="page-heading split"><div><p class="eyebrow">CONTROL FINANCIERO</p><h1>Finanzas</h1><p>Consulta ingresos recibidos, gastos y el resultado del negocio.</p></div><button type="button" class="btn btn-primary" data-reveal="nuevo-gasto">Registrar gasto</button></div>${error?`<p class="error-banner">${esc(error)}</p>`:''}${success?`<p class="success-banner">${esc(success)}</p>`:''}<section id="nuevo-gasto" class="card reveal-panel" hidden><div class="reveal-panel-heading"><h2>Registro de gasto</h2><button type="button" class="btn btn-secondary" data-close-expense>Cerrar</button></div><form method="POST" class="form-grid" data-expense-origin><input type="hidden" name="action" value="create_expense">${originFields()}<label>Concepto<input name="concepto" required></label><label>Monto<input type="number" min="0.01" step="0.01" name="monto" required></label><label>Tipo<select name="frecuencia" data-expense-frequency><option value="unica">Una sola ocasión</option><option value="mensual">Mensualidad</option><option value="anual">Anualmente</option></select></label><label>Fecha inicial<input type="date" name="fecha_inicio" required></label><label data-expense-end hidden>Fecha final (opcional)<input type="date" name="fecha_fin"></label><button class="btn btn-primary">Guardar gasto</button></form></section><section class="card"><div class="finance-filter-heading"><div><p class="eyebrow">RESUMEN MENSUAL</p><h2>Resultado del mes</h2></div><form method="GET" class="finance-filter"><label>Mes<select name="mes">${monthOptions}</select></label><input type="hidden" name="anio" value="${year}"><button class="btn btn-secondary">Consultar</button><a class="btn btn-primary" href="/admin/finanzas_pdf.php?periodo=mensual&mes=${month}">Descargar PDF mensual</a></form></div>${summary(monthly,'DEL MES')}</section><section class="card"><div class="finance-filter-heading"><div><p class="eyebrow">RESUMEN ANUAL</p><h2>Ingresos, gastos y resultado por mes</h2></div><form method="GET" class="finance-filter"><input type="hidden" name="mes" value="${month}"><label>Año<select name="anio">${yearOptions}</select></label><button class="btn btn-secondary">Consultar</button><a class="btn btn-primary" href="/admin/finanzas_pdf.php?periodo=anual&anio=${year}">Descargar PDF anual</a></form></div>${summary(annual,'DEL AÑO')}<div class="table-scroll"><table class="data-table finance-table"><thead><tr><th>Mes</th><th>Ingresos</th><th>Gastos</th><th>Ganancia / pérdida</th></tr></thead><tbody>${annualRows}</tbody></table></div></section><section class="card"><h2>Gastos registrados</h2><div class="table-scroll"><table class="data-table expenses-table"><thead><tr><th>Concepto</th><th>Monto</th><th>Tipo</th><th>Inicio</th><th>Final</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${expenseRows||'<tr><td colspan="7">No hay gastos registrados.</td></tr>'}</tbody></table></div></section><script>(()=>{const panel=document.getElementById('nuevo-gasto'),open=document.querySelector('[data-reveal="nuevo-gasto"]'),close=document.querySelector('[data-close-expense]'),frequency=document.querySelector('[data-expense-frequency]'),end=document.querySelector('[data-expense-end]');const sync=()=>end.hidden=!['mensual','anual'].includes(frequency.value);open?.addEventListener('click',()=>{panel.hidden=false;open.setAttribute('aria-expanded','true');panel.querySelector('input:not([type=hidden])')?.focus()});close?.addEventListener('click',()=>{panel.hidden=true;open.setAttribute('aria-expanded','false');open.focus()});frequency?.addEventListener('change',sync);sync()})();</script>`;
+  html(res,layout('Finanzas',content+orderChoices+breakdown+originScript,true,await unread()));
 }
 
 function renderFinancialPdfDocument(doc,data,periodLabel) {
@@ -1695,6 +1755,7 @@ export default async function handler(req,res) {
     }
     await ensureOrderSnapshotSchema();
     await ensurePortalSchema();
+    await purgeExpiredQuotes();
     if (url.pathname==='/' || url.pathname==='/index.php') return session(req)?.user ? redirect(res,'/admin/') : login(req,res);
     if (url.pathname==='/admin') return redirect(res,'/admin/');
     if (url.pathname==='/admin/login.php') return session(req)?.user && req.method==='GET' ? redirect(res,'/admin/') : login(req,res);
