@@ -354,6 +354,13 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
 .user-actions details form,.expense-actions details form { display:grid; gap:12px; margin-top:10px; padding:12px; background:var(--paper); border:1px solid var(--line); border-radius:8px; white-space:normal; }
 .expense-order-picker:not([hidden]),.expense-order-details:not([hidden]) { display:grid; gap:12px; }
 .expense-order-details { grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); }
+#quote-form { align-items:start; row-gap:16px; }
+#quote-form > * { min-width:0; }
+#quote-form .client-email-field { align-self:start; }
+.portal-user-card .user-card-label { color:var(--rose-dark); font-weight:800; }
+.user-actions .btn-secondary { background:#f4dce4; border-color:#e6b7c7; color:#782342; }
+.user-actions .btn-secondary:hover { background:#efcbd8; }
+.user-actions .btn-danger { background:#ad2337; border-color:#ad2337; color:#fff; }
 .client-form-actions { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:18px; margin-top:3px; padding-top:20px; border-top:1px solid var(--line); }
 .client-form-actions p { margin:0; color:var(--muted); font-size:.72rem; }
 .client-form-actions .btn { min-width:210px; }
