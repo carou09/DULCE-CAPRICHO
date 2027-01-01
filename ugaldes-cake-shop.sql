@@ -33,7 +33,7 @@ CREATE TABLE `clientes` (
 --
 -- Tabla para los catálogo de pasteles y postres
 --
-CREATE TABLE `tipos_invitacion` (
+CREATE TABLE `tipo_pastel` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `nombre` VARCHAR(50) NOT NULL,
   `precio_base` DECIMAL(10,2) NOT NULL,
@@ -41,7 +41,7 @@ CREATE TABLE `tipos_invitacion` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB;
 
-ALTER TABLE `tipos_invitacion` 
+ALTER TABLE `tipo_pastel`
 ADD COLUMN `url_imagen` VARCHAR(255) NULL DEFAULT NULL AFTER `caracteristicas`;
 --
 -- Tabla para los servicios adicionales
@@ -104,7 +104,7 @@ CREATE TABLE `pedidos` (
     ON UPDATE NO ACTION,
   CONSTRAINT `fk_pedidos_tipo`
     FOREIGN KEY (`tipo_id`)
-    REFERENCES `tipos_invitacion` (`id`)
+    REFERENCES `tipo_pastel` (`id`)
     ON DELETE RESTRICT
     ON UPDATE NO ACTION
 ) ENGINE=InnoDB;
