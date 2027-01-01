@@ -366,6 +366,17 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
 .quote-grid > *, .quote-footer > * { min-width:0; }
 .quote-span,.quote-grid .quote-email { grid-column:1/-1; }
 .quote-footer { display:flex; gap:14px; align-items:end; justify-content:flex-end; flex-wrap:wrap; }
+.quote-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+.quote-view-header { position:sticky; top:0; z-index:3; background:var(--paper); padding-block:12px; }
+.quote-detail dd { white-space:pre-wrap; overflow-wrap:anywhere; }
+.quote-detail .quote-footer { margin-top:22px; }
+.order-view-tabs .order-view-tab.active { background:#a53b59; color:#fff; }
+.order-view-tabs .order-view-tab.active span { color:inherit; }
+@media(max-width:760px) {
+  .quote-actions > * { flex:1 1 120px; text-align:center; }
+  .quote-view-header { position:static; }
+  .quote-detail .quote-footer form,.quote-detail .quote-footer button { width:100%; }
+}
 @media(max-width:760px) {
   .quote-grid-2,.quote-grid-3 { grid-template-columns:minmax(0,1fr); }
   .quote-footer > * { width:100%; }
