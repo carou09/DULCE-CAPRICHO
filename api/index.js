@@ -693,23 +693,14 @@ async function quotesPage(req,res,url) {
       ['Descuento',data.descuento?money(data.descuento):'Sin descuento'],['Notas',data.notas],['Total',money(data.total)]
     ];
     if (url.searchParams.has('pdf')) {
-      const doc=new PDFDocument({margin:45,info:{Title:`Cotización #${id} · Dulce Capricho`}});
-      res.setHeader('Content-Type','application/pdf');
-      res.setHeader('Content-Disposition',`attachment; filename="Cotizacion-${id}.pdf"`);
-      doc.pipe(res);
-      doc.fillColor('#C2285A').fontSize(24).text(`Dulce Capricho · Cotización #${id}`);
-      for(const [label,value] of details) {
-        doc.moveDown(.5).font('Helvetica-Bold').fontSize(10).fillColor('#C2285A').text(label);
-        doc.font('Helvetica').fontSize(11).fillColor('#4B2A31').text(String(value||'Sin dato'));
-      }
-      doc.moveDown().text('mtydulcecapricho@gmail.com');
-      doc.end();
-      return;
+      return writeBrandedPdf(res,`Cotización #${id}`,`Cotizacion-${id}.pdf`,[
+        {title:'Datos de la cotización',lines:[['Cotización válida hasta',new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(selected.vence))],...details].map(([key,value])=>`${key}: ${value||'Sin dato'}`)}
+      ]);
     }
     const contract=data.pedido_id?`<a class="btn btn-secondary" href="/admin/ver_pedido.php?id=${Number(data.pedido_id)}">Ver pedido contratado</a>`:
       data.catalogo&&!selected.vencida?`<form method="POST" action="${base}"><input type="hidden" name="action" value="contratar"><input type="hidden" name="id" value="${id}"><button class="btn btn-primary">Contratar el servicio</button></form>`:'';
     const image=data.diseno?`<button type="button" class="order-design-trigger" onclick="document.getElementById('quote-image').showModal()" aria-label="Ampliar imagen"><img class="order-design-thumbnail" src="${esc(data.diseno)}" alt="Diseño de la cotización"></button><dialog id="quote-image" class="image-lightbox" aria-label="Diseño de la cotización" onclick="if(event.target===this)this.close()"><button class="image-lightbox-close" type="button" onclick="this.closest('dialog').close()" aria-label="Cerrar">×</button><img src="${esc(data.diseno)}" alt="Diseño completo"></dialog>`:'';
-    return html(res,layout('Cotización',`<div class="page-heading split quote-view-header"><h1>Cotización #${id}</h1><div class="quote-actions"><a class="btn btn-secondary" href="${base}?id=${id}&amp;pdf=1">Descargar PDF</a><a class="btn btn-primary" href="${base}">Regresar</a></div></div><section class="card summary-card quote-detail"><p>Vence el ${displayDate(selected.vence)} · ${selected.vencida?'Vencida':'Vigente'}</p><dl>${details.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value||'Sin dato')}</dd></div>`).join('')}</dl>${image}<div class="quote-footer">${contract}</div></section>`,true,await unread()));
+    return html(res,layout('Cotización',`<div class="page-heading split quote-view-header"><h1>Cotización #${id}</h1><div class="quote-actions"><a class="btn btn-secondary" href="${base}?id=${id}&amp;pdf=1">Descargar Cotización</a><a class="btn btn-primary" href="${base}">Regresar</a></div></div><section class="card summary-card quote-detail"><p>Vence el ${displayDate(selected.vence)} · ${selected.vencida?'Vencida':'Vigente'}</p><dl>${details.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value||'Sin dato')}</dd></div>`).join('')}</dl>${image}<div class="quote-footer">${contract}</div></section>`,true,await unread()));
   }
   const notice = error ? `<p class="error-banner">${error}</p>` : url.searchParams.has('error') ? '<p class="error-banner">Esta cotización ya no puede contratarse. Registra una nueva.</p>' : url.searchParams.has('guardada') ? '<p class="success-banner">Cotización guardada.</p>' : '';
   html(res,layout('Cotizaciones',`<div class="page-heading"><h1>Cotizaciones</h1></div>${notice}${editing?`<a class="btn btn-secondary" href="${base}">Regresar</a>`:''}
@@ -988,16 +979,33 @@ async function paymentsPage(req, res, url) {
   const liquidated = await query(`${select}
     WHERE COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) LIKE ? AND (p.cancelado=1 OR COALESCE(x.pagado,0)>=p.precio_final)
     ORDER BY p.fecha_evento IS NULL,p.fecha_evento,p.id`,[`%${liquidatedSearch}%`]);
+  const receiptRows=await query('SELECT id,pedido_id FROM pagos ORDER BY fecha_pago DESC,id DESC');
+  const receiptsByOrder=Map.groupBy(receiptRows,payment=>payment.pedido_id);
   const rows = items => items.map(order => {
     const paid = Number(order.pagado);
     const late = !order.cancelado && paid < Number(order.precio_final) && order.fecha_liquidacion && sqlDate(order.fecha_liquidacion) < sqlDate(new Date());
     const state = order.cancelado ? 'Cancelado' : paid >= Number(order.precio_final) ? 'Liquidado' : late ? 'Pago retrasado' : 'Pendiente';
-    return `<article class="order-card"><div><span class="status ${order.cancelado?'cancelled':paid>=Number(order.precio_final)?'paid':'pending'}">${state}</span><h3>${esc(order.cliente_nombre)}</h3><p>${esc(order.nombre_evento)} · ${displayDate(order.fecha_evento)}</p><p>${esc(order.invitacion_nombre)}</p></div><div class="order-money"><strong>${money(paid)}</strong><small>Recibido de ${money(order.cancelado?paid:order.precio_final)}</small></div><a class="btn btn-secondary" href="/admin/historial_pagos.php?id=${order.id}">Historial de pagos</a></article>`;
+    return `<article class="order-card"><div><span class="status ${order.cancelado?'cancelled':paid>=Number(order.precio_final)?'paid':'pending'}">${state}</span><h3>${esc(order.cliente_nombre)}</h3><p>${esc(order.nombre_evento)} · ${displayDate(order.fecha_evento)}</p><p>${esc(order.invitacion_nombre)}</p></div><div class="order-money"><strong>${money(paid)}</strong><small>Recibido de ${money(order.cancelado?paid:order.precio_final)}</small></div><div class="quote-actions"><a class="btn btn-secondary" href="/admin/historial_pagos.php?id=${order.id}">Historial de pagos</a>${(receiptsByOrder.get(order.id)||[]).length?`<details><summary>Comprobantes</summary>${receiptsByOrder.get(order.id).map(payment=>receiptLink(payment.id)).join('')}</details>`:''}</div></article>`;
   }).join('') || '<p>No se encontraron pedidos.</p>';
   const pendingSearchForm = `<form class="search-form"><label>Buscar cliente:<input name="pendiente" value="${esc(pendingSearch)}" placeholder="Escribe el nombre del cliente"></label>${pendingSearch ? '<a class="btn btn-secondary" href="/admin/pagos.php">Descartar</a>' : '<button class="btn btn-secondary">Buscar</button>'}</form>`;
   const liquidatedSearchForm = `<form class="search-form"><input type="hidden" name="tab" value="liquidated"><label>Buscar cliente:<input name="liquidado" value="${esc(liquidatedSearch)}" placeholder="Escribe el nombre del cliente"></label>${liquidatedSearch ? '<a class="btn btn-secondary" href="/admin/pagos.php?tab=liquidated">Descartar</a>' : '<button class="btn btn-secondary">Buscar</button>'}</form>`;
   const content = `<div class="page-heading"><p class="eyebrow">COBRANZA</p><h1>Pagos y liquidaciones de pedidos</h1><p>Consulta los pedidos por fecha del evento y abre su historial para registrar pagos.</p></div><section class="orders-workspace card"><div class="order-view-tabs" role="tablist" aria-label="Estado de liquidación"><button type="button" class="order-view-tab active" role="tab" aria-selected="true" data-payment-tab="pending">PENDIENTES DE PAGO <span>${pending.length}</span></button><button type="button" class="order-view-tab" role="tab" aria-selected="false" data-payment-tab="liquidated">PEDIDOS LIQUIDADOS <span>${liquidated.length}</span></button></div><div class="order-tab-panel" data-payment-panel="pending">${pendingSearchForm}<div class="order-list">${rows(pending)}</div></div><div class="order-tab-panel" data-payment-panel="liquidated" hidden>${liquidatedSearchForm}<div class="order-list">${rows(liquidated)}</div></div></section><script>(()=>{const tabs=[...document.querySelectorAll('[data-payment-tab]')],panels=[...document.querySelectorAll('[data-payment-panel]')];const show=key=>{tabs.forEach(tab=>{const active=tab.dataset.paymentTab===key;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active))});panels.forEach(panel=>panel.hidden=panel.dataset.paymentPanel!==key)};tabs.forEach(tab=>tab.addEventListener('click',()=>show(tab.dataset.paymentTab)));const params=new URLSearchParams(location.search);if(params.get('tab')==='liquidated'||params.has('liquidado'))show('liquidated')})();</script>`;
   html(res,layout('Pagos y liquidaciones de pedidos',content,true,await unread()));
+}
+
+function receiptLink(id) {
+  return `<a class="btn btn-secondary" href="/admin/comprobante_pago.php?id=${Number(id)}" target="_blank" rel="noopener">Ver Comprobante</a>`;
+}
+
+async function paymentReceipt(res,url) {
+  const payment=await one(`SELECT pa.id,pa.monto,pa.metodo,pa.fecha_pago,p.id pedido,p.nombre_evento,
+    COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente
+    FROM pagos pa JOIN pedidos p ON p.id=pa.pedido_id LEFT JOIN clientes c ON c.id=p.cliente_id WHERE pa.id=?`,[Number(url.searchParams.get('id'))||0]);
+  if(!payment) return send(res,404,'No se encontró el pago.');
+  return writeBrandedPdf(res,`Comprobante de pago #${payment.id}`,`Comprobante-${payment.id}.pdf`,[
+    {title:'Información del pedido',lines:[`Cliente: ${payment.cliente}`,`Pedido #${payment.pedido} · ${payment.nombre_evento||'Evento'}`]},
+    {title:'Pago recibido',lines:[money(payment.monto),`Método: ${payment.metodo}`,displayDate(payment.fecha_pago)]}
+  ],true);
 }
 
 async function paymentHistoryPage(req, res, url) {
@@ -1042,7 +1050,7 @@ async function paymentHistoryPage(req, res, url) {
   const balance = order.cancelado ? 0 : Math.max(0,Number(order.precio_final)-Number(order.pagado));
   const liquidated = balance <= 0;
   const orderLocked=Boolean(order.entregado||order.cancelado);
-  const payments = order.payments.map((payment,index)=>`<tr data-payment-row><td>${order.payments.length-index}</td><td><span data-payment-display>${money(payment.monto)}</span><input form="payment-${payment.id}" type="number" min="0.01" step="0.01" name="monto" value="${Number(payment.monto).toFixed(2)}" disabled hidden required></td><td><span data-payment-display>${esc(payment.metodo)}</span><select form="payment-${payment.id}" name="metodo" disabled hidden>${['Efectivo','Transferencia','Tarjeta'].map(method=>`<option ${method===payment.metodo?'selected':''}>${method}</option>`).join('')}</select></td><td><span data-payment-display>${new Date(payment.fecha_pago).toLocaleString('es-MX',{dateStyle:'long',timeStyle:'short',timeZone:'America/Mexico_City'})}</span><input form="payment-${payment.id}" type="datetime-local" name="fecha_pago" value="${localDateTimeInput(payment.fecha_pago)}" disabled hidden required></td><td>${orderLocked?(order.cancelado?'Pedido cancelado':'Pedido cerrado'):`<form id="payment-${payment.id}" method="POST"><input type="hidden" name="action" value="update_payment"><input type="hidden" name="payment_id" value="${payment.id}"><div class="edit-actions"><button type="button" class="btn btn-secondary" data-edit-payment>Editar pago</button><button type="button" class="btn btn-secondary" data-cancel-payment hidden>Cancelar</button></div></form>`}</td></tr>`).join('') || '<tr><td colspan="5">No hay pagos registrados en este pedido.</td></tr>';
+  const payments = order.payments.map((payment,index)=>`<tr data-payment-row><td>${order.payments.length-index}</td><td><span data-payment-display>${money(payment.monto)}</span><input form="payment-${payment.id}" type="number" min="0.01" step="0.01" name="monto" value="${Number(payment.monto).toFixed(2)}" disabled hidden required></td><td><span data-payment-display>${esc(payment.metodo)}</span><select form="payment-${payment.id}" name="metodo" disabled hidden>${['Efectivo','Transferencia','Tarjeta'].map(method=>`<option ${method===payment.metodo?'selected':''}>${method}</option>`).join('')}</select></td><td><span data-payment-display>${new Date(payment.fecha_pago).toLocaleString('es-MX',{dateStyle:'long',timeStyle:'short',timeZone:'America/Mexico_City'})}</span><input form="payment-${payment.id}" type="datetime-local" name="fecha_pago" value="${localDateTimeInput(payment.fecha_pago)}" disabled hidden required></td><td>${orderLocked?(order.cancelado?'Pedido cancelado':'Pedido cerrado'):`<form id="payment-${payment.id}" method="POST"><input type="hidden" name="action" value="update_payment"><input type="hidden" name="payment_id" value="${payment.id}"><div class="edit-actions"><button type="button" class="btn btn-secondary" data-edit-payment>Editar pago</button><button type="button" class="btn btn-secondary" data-cancel-payment hidden>Cancelar</button></div></form>`}${receiptLink(payment.id)}</td></tr>`).join('') || '<tr><td colspan="5">No hay pagos registrados en este pedido.</td></tr>';
   const errorMessages={locked:'El pedido está cerrado y no acepta cambios hasta que se vuelva a abrir.',overpayment:'El monto excede el saldo disponible del pedido.',payment:'No se encontró el pago que intentas modificar.'};
   const notice = url.searchParams.get('registrado') === '1' ? '<p class="success-banner">Pago registrado correctamente.</p>' : url.searchParams.get('actualizado')==='1'?'<p class="success-banner">Pago actualizado correctamente.</p>':url.searchParams.get('error')?`<p class="error-banner">${esc(errorMessages[url.searchParams.get('error')]||'No fue posible procesar el pago.')}</p>`:'';
   const register = !orderLocked && !liquidated ? `<button type="button" class="btn btn-primary" data-reveal="registrar-pago-pedido">Registrar pago</button>` : '';
@@ -1184,7 +1192,7 @@ async function orderDetail(req, res, url) {
   const invitationOptions = invitations.map(i=>`<option value="${i.id}" data-price="${Number(i.precio_base)}" ${Number(i.id)===Number(order.tipo_id)?'selected':''}>${esc(i.nombre)}</option>`).join('');
   const extras = allExtras.map(x=>`<label class="check-option"><input type="checkbox" name="servicios" value="${x.id}" data-extra-price="${Number(x.precio)}" ${selected.has(Number(x.id))?'checked':''}><span>${esc(x.nombre)} <small>${money(x.precio)}${x.descripcion?` · ${esc(x.descripcion)}`:''}</small></span></label>`).join('');
   const discountOptions=allDiscounts.map(x=>`<option value="${x.id}" data-discount-type="${x.tipo}" data-discount-value="${Number(x.valor)}" ${Number(x.id)===Number(order.descuento_id)?'selected':''}>${esc(x.nombre)} - ${x.tipo==='porcentaje'?`${Number(x.valor)}%`:money(x.valor)}</option>`).join('');
-  const paymentRows = order.payments.map(p=>`<div class="payment-row payment-row-readonly"><strong>${money(p.monto)}</strong><span>${esc(p.metodo)}</span><time>${new Date(p.fecha_pago).toLocaleString('es-MX',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Mexico_City'})}</time></div>`).join('') || '<p>No hay pagos registrados.</p>';
+  const paymentRows = order.payments.map(p=>`<div class="payment-row payment-row-readonly"><strong>${money(p.monto)}</strong><span>${esc(p.metodo)}</span><time>${new Date(p.fecha_pago).toLocaleString('es-MX',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Mexico_City'})}</time>${receiptLink(p.id)}</div>`).join('') || '<p>No hay pagos registrados.</p>';
   const balance = Math.max(0,Number(order.precio_final)-Number(order.pagado));
   const depositPaid = Number(order.precio_final)===0 || Number(order.pagado)>0;
   const workflowStatus = `<div class="workflow-status-grid"><article class="workflow-status ${depositPaid?'is-complete':'is-pending'}"><div class="workflow-status-heading"><span class="workflow-status-icon">${depositPaid?'✓':'1'}</span><span><small>PASO 1</small><b>Anticipo</b></span></div><strong>${depositPaid?'Pagado':'Pendiente'}</strong><a class="btn btn-secondary" href="/admin/historial_pagos.php?id=${id}">${depositPaid?'Ver pagos':'Registrar anticipo'}</a></article><article class="workflow-status ${order.formulario_completado?'is-complete':'is-pending'}"><div class="workflow-status-heading"><span class="workflow-status-icon">${order.formulario_completado?'✓':'2'}</span><span><small>PASO 2</small><b>Pedido listo para entrega</b></span></div><strong>${order.formulario_completado?'Listo':'Pendiente'}</strong>${!order.entregado&&!order.formulario_completado?'<form method="POST"><input type="hidden" name="action" value="complete_form"><button class="btn btn-secondary">Pedido terminado</button></form>':''}</article><article class="workflow-status ${order.invitacion_entregada?'is-complete':order.formulario_completado?'is-pending':'is-waiting'}"><div class="workflow-status-heading"><span class="workflow-status-icon">${order.invitacion_entregada?'✓':'3'}</span><span><small>PASO 3</small><b>Pastel/Postre Entregado</b></span></div><strong>${order.invitacion_entregada?'Entregado':order.formulario_completado?'Pendiente':'En espera'}</strong>${!order.entregado&&order.formulario_completado&&!order.invitacion_entregada?'<form method="POST"><input type="hidden" name="action" value="complete_invitation"><button class="btn btn-secondary">Marcar entregado</button></form>':''}</article><article class="workflow-status ${balance<=0?'is-complete':order.invitacion_entregada?'is-pending':'is-waiting'}"><div class="workflow-status-heading"><span class="workflow-status-icon">${balance<=0?'✓':'4'}</span><span><small>PASO 4</small><b>Liquidación del pedido</b></span></div><strong>${balance<=0?'Pagado':order.invitacion_entregada?'Pendiente':'En espera'}</strong><a class="btn btn-secondary" href="/admin/historial_pagos.php?id=${id}">Historial de pagos</a></article></div>`;
@@ -1273,10 +1281,10 @@ async function financialData(year,month=null) {
   const end=endDate.toISOString().slice(0,10);
   const incomes=await query(`SELECT DATE_FORMAT(fecha_pago,'%Y-%m') periodo,SUM(monto) total FROM pagos WHERE DATE(fecha_pago) BETWEEN ? AND ? GROUP BY DATE_FORMAT(fecha_pago,'%Y-%m') ORDER BY periodo`,[start,end]);
   const expenses=await query('SELECT * FROM gastos WHERE fecha_inicio<=? AND (fecha_fin IS NULL OR fecha_fin>=?) ORDER BY fecha_inicio,concepto',[end,start]);
-  const paymentDetails=month?await query(`SELECT pa.id,pa.fecha_pago,pa.monto,pa.metodo,p.id pedido_id,p.nombre_evento,
+  const paymentDetails=await query(`SELECT pa.id,pa.fecha_pago,pa.monto,pa.metodo,p.id pedido_id,p.nombre_evento,p.fecha_evento,
     COALESCE(p.cliente_nombre_snapshot,c.nombre,'Cliente sin nombre') cliente_nombre
     FROM pagos pa JOIN pedidos p ON p.id=pa.pedido_id LEFT JOIN clientes c ON c.id=p.cliente_id
-    WHERE DATE(pa.fecha_pago) BETWEEN ? AND ? ORDER BY pa.fecha_pago,pa.id`,[start,end]):[];
+    WHERE DATE(pa.fecha_pago) BETWEEN ? AND ? ORDER BY pa.fecha_pago,pa.id`,[start,end]);
   const incomeMap=new Map(incomes.map(row=>[row.periodo,Number(row.total)]));
   const months=month?[month]:Array.from({length:12},(_,index)=>`${year}-${String(index+1).padStart(2,'0')}`);
   const rows=months.map(key=>{
@@ -1285,7 +1293,7 @@ async function financialData(year,month=null) {
     const expense=expenses.reduce((sum,item)=>sum+expenseAmountForPeriod(item,monthStart,monthEnd),0);
     return {key,label:new Date(`${key}-15T12:00:00`).toLocaleDateString('es-MX',{month:'long',year:'numeric'}),income,expense,net:income-expense};
   });
-  const expenseDetails=month?expenses.map(expense=>({...expense,importe_periodo:expenseAmountForPeriod(expense,start,end)})).filter(expense=>expense.importe_periodo>0):[];
+  const expenseDetails=expenses.map(expense=>({...expense,importe_periodo:expenseAmountForPeriod(expense,start,end)})).filter(expense=>expense.importe_periodo>0);
   return {year,month,start,end,rows,expenses,paymentDetails,expenseDetails,totalIncome:rows.reduce((s,r)=>s+r.income,0),totalExpense:rows.reduce((s,r)=>s+r.expense,0),get net(){return this.totalIncome-this.totalExpense}};
 }
 
@@ -1315,7 +1323,7 @@ async function financesPage(req,res,url,current) {
   const monthOptions=Array.from({length:24},(_,index)=>{const date=new Date();date.setMonth(date.getMonth()-index);const key=date.toISOString().slice(0,7),label=date.toLocaleDateString('es-MX',{month:'long',year:'numeric'});return `<option value="${key}" ${key===month?'selected':''}>${esc(label)}</option>`}).join('');
   const yearOptions=Array.from({length:8},(_,index)=>String(new Date().getFullYear()-index)).map(value=>`<option value="${value}" ${value===year?'selected':''}>${value}</option>`).join('');
   const annualRows=annual.rows.map(row=>`<tr><td class="capitalize">${esc(row.label)}</td><td>${money(row.income)}</td><td>${money(row.expense)}</td><td class="financial-result ${row.net>=0?'positive':'negative'}">${money(row.net)}</td></tr>`).join('');
-  const orderNames=await query(`SELECT p.id,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,p.nombre_evento,p.fecha_creacion,
+  const orderNames=await query(`SELECT p.id,COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente_nombre,p.nombre_evento,p.fecha_creacion,p.fecha_evento,
     COALESCE((SELECT SUM(monto) FROM pagos WHERE pedido_id=p.id),0) recibido
     FROM pedidos p LEFT JOIN clientes c ON c.id=p.cliente_id ORDER BY cliente_nombre,p.id DESC`);
   const orderLabel=order=>`${order.cliente_nombre} · ${order.nombre_evento||'Evento'} · ${sqlDate(order.fecha_creacion)} · #${order.id}`;
@@ -1326,68 +1334,86 @@ async function financesPage(req,res,url,current) {
     const dateInputs=`<label>Fecha inicial<input name="fecha_inicio" type="date" value="${sqlDate(expense.fecha_inicio)}" required></label><label>Fecha de finalización<input name="fecha_fin" type="date" value="${sqlDate(expense.fecha_fin)}"></label>`;
     return `<tr><td>${esc(expense.concepto)}${expense.pedido_id?` · Pedido #${expense.pedido_id}`:' · Externo'}</td><td>${money(expense.monto)}</td><td>${esc(expense.frecuencia)}</td><td>${displayDate(expense.fecha_inicio)}</td><td>${displayDate(expense.fecha_fin)}</td><td><span class="status ${completed?'paid':'pending'}">${completed?'COMPLETADO':'ACTIVO'}</span></td><td><div class="expense-actions"><details><summary class="btn btn-secondary">Editar</summary><form method="POST" data-expense-origin><input type="hidden" name="action" value="edit_expense"><input type="hidden" name="id" value="${expense.id}"><label>Concepto<input name="concepto" value="${esc(expense.concepto)}" required></label><label>Monto<input name="monto" type="number" min="0.01" step="0.01" value="${Number(expense.monto)}" required></label><label>Frecuencia<select name="frecuencia">${['unica','mensual','anual'].map(value=>`<option value="${value}" ${expense.frecuencia===value?'selected':''}>${value}</option>`).join('')}</select></label>${dateInputs}${originFields(expense.pedido_id)}<button class="btn btn-primary">Guardar</button></form></details><form method="POST" onsubmit="return confirm('¿Eliminar este gasto?')"><input type="hidden" name="action" value="delete_expense"><input type="hidden" name="id" value="${expense.id}"><button class="btn btn-danger">Eliminar</button></form></div></td></tr>`;
   }).join('')||'<tr><td colspan="7">Sin gastos registrados.</td></tr>';
-  const [yr,mo]=month.split('-').map(Number);
-  const periodStart=month+'-01',periodEnd=sqlDate(new Date(Date.UTC(yr,mo,0)));
-  const totalFor=items=>items.reduce((total,item)=>total+expenseAmountForPeriod(item,periodStart,periodEnd),0);
-  const ordersSummary=orderNames.map(order=>{
-    const expenses=allExpenses.filter(item=>item.pedido_id===order.id);
-    return `<tr><td>${esc(orderLabel(order))}</td><td>${money(order.recibido)}</td><td>${money(totalFor(expenses))}</td></tr>`;
-  }).join('');
-  const external=allExpenses.filter(item=>!item.pedido_id).map(item=>`<tr><td>${esc(item.concepto)}</td><td>${money(totalFor([item]))}</td></tr>`).join('');
-  const breakdown=`<section class="card"><h2>Ingresos recibidos y gastos por pedido</h2><p>Los ingresos muestran lo acumulado y los gastos corresponden al mes seleccionado.</p><div class="table-scroll"><table class="data-table"><thead><tr><th>Pedido</th><th>Recibido acumulado</th><th>Gasto del mes</th></tr></thead><tbody>${ordersSummary}</tbody></table></div></section><section class="card"><h2>Desglose de gastos externos del mes</h2><div class="table-scroll"><table class="data-table"><thead><tr><th>Concepto</th><th>Monto</th></tr></thead><tbody>${external}</tbody></table></div></section>`;
+  const frequencyLabel=item=>({unica:'Única ocasión',mensual:'Mensual',anual:'Anual'}[item.frecuencia]||item.frecuencia);
+  const monthlyOrders=orderNames.filter(order=>monthly.paymentDetails.some(payment=>payment.pedido_id===order.id)||monthly.expenseDetails.some(expense=>expense.pedido_id===order.id));
+  const table=(head,rows)=>`<div class="table-scroll"><table class="data-table"><thead><tr>${head.map(title=>`<th>${title}</th>`).join('')}</tr></thead><tbody>${rows||`<tr><td colspan="${head.length}">Sin movimientos</td></tr>`}</tbody></table></div>`;
+  const breakdown=`<section class="card"><h2>Ingresos &amp; Gastos | Pedidos</h2>${monthlyOrders.map(order=>{
+    const income=monthly.paymentDetails.filter(item=>item.pedido_id===order.id);
+    const expenses=monthly.expenseDetails.filter(item=>item.pedido_id===order.id);
+    const net=income.reduce((sum,item)=>sum+Number(item.monto),0)-expenses.reduce((sum,item)=>sum+item.importe_periodo,0);
+    return `<article class="card"><h3>Información del pedido</h3>
+    ${table(['Nombre del cliente','Tipo de evento','Fecha del evento','N.º de pedido'],`<tr><td>${esc(order.cliente_nombre)}</td><td>${esc(order.nombre_evento)}</td><td>${displayDate(order.fecha_evento)}</td><td>#${order.id}</td></tr>`)}
+    <h3>Desglose de ingresos</h3>${table(['Ingreso recibido (MXN)','Fecha de pago registrado'],income.map(item=>`<tr><td>${money(item.monto)}</td><td>${displayDate(item.fecha_pago)}</td></tr>`).join(''))}
+    <h3>Desglose de gastos</h3>${table(['Gasto del pedido (MXN)','Fecha de gasto registrado'],expenses.map(item=>`<tr><td>${esc(item.concepto)} · ${money(item.importe_periodo)}</td><td>${displayDate(item.fecha_inicio)}</td></tr>`).join(''))}
+    <p><strong>Ganancia / Pérdida (MXN):</strong> ${money(net)}</p></article>`;
+  }).join('')||'<p>Sin movimientos por pedido en el mes seleccionado.</p>'}</section><section class="card"><h2>Gastos externos</h2>${table(['Concepto','Tipo','Fecha','Monto (MXN)'],monthly.expenseDetails.filter(item=>!item.pedido_id).map(item=>`<tr><td>${esc(item.concepto)}</td><td>${frequencyLabel(item)}</td><td>${displayDate(item.fecha_inicio)}</td><td>${money(item.importe_periodo)}</td></tr>`).join(''))}</section>`;
   const originScript=`<script>document.querySelectorAll('[data-expense-origin]').forEach(form=>{const picker=form.querySelector('[data-order-picker]'),search=picker.querySelector('input[list]');const sync=()=>{const active=form.elements.origen.value==='pedido';picker.hidden=!active;const option=[...document.querySelectorAll('#expense-orders option')].find(option=>option.value===search.value);form.elements.pedido_id.value=active?option?.dataset.id||'':'';picker.querySelector('.expense-order-details').hidden=!active||!option;picker.querySelectorAll('[data-order-detail]').forEach(input=>input.value=option?.dataset[input.dataset.orderDetail]||'');search.setCustomValidity(active&&!option?'Selecciona un pedido registrado.':'')};form.elements.origen.addEventListener('change',sync);search.addEventListener('input',sync);sync()});</script>`;
   const summary=(data,label)=>`<section class="finance-summary"><article><small>INGRESOS ${label}</small><strong>${money(data.totalIncome)}</strong></article><article><small>GASTOS ${label}</small><strong>${money(data.totalExpense)}</strong></article><article class="${data.net>=0?'positive':'negative'}"><small>${data.net>=0?'GANANCIA':'PÉRDIDA'} ${label}</small><strong>${money(data.net)}</strong></article></section>`;
-  const content=`<div class="page-heading split"><div><p class="eyebrow">CONTROL FINANCIERO</p><h1>Finanzas</h1><p>Consulta ingresos recibidos, gastos y el resultado del negocio.</p></div><button type="button" class="btn btn-primary" data-reveal="nuevo-gasto">Registrar gasto</button></div>${error?`<p class="error-banner">${esc(error)}</p>`:''}${success?`<p class="success-banner">${esc(success)}</p>`:''}<section id="nuevo-gasto" class="card reveal-panel" hidden><div class="reveal-panel-heading"><h2>Registro de gasto</h2><button type="button" class="btn btn-secondary" data-close-expense>Cerrar</button></div><form method="POST" class="form-grid" data-expense-origin><input type="hidden" name="action" value="create_expense">${originFields()}<label>Concepto<input name="concepto" required></label><label>Monto<input type="number" min="0.01" step="0.01" name="monto" required></label><label>Tipo<select name="frecuencia" data-expense-frequency><option value="unica">Una sola ocasión</option><option value="mensual">Mensualidad</option><option value="anual">Anualmente</option></select></label><label>Fecha inicial<input type="date" name="fecha_inicio" required></label><label data-expense-end hidden>Fecha final (opcional)<input type="date" name="fecha_fin"></label><button class="btn btn-primary">Guardar gasto</button></form></section><section class="card"><div class="finance-filter-heading"><div><p class="eyebrow">RESUMEN MENSUAL</p><h2>Resultado del mes</h2></div><form method="GET" class="finance-filter"><label>Mes<select name="mes">${monthOptions}</select></label><input type="hidden" name="anio" value="${year}"><button class="btn btn-secondary">Consultar</button><a class="btn btn-primary" href="/admin/finanzas_pdf.php?periodo=mensual&mes=${month}">Descargar PDF mensual</a></form></div>${summary(monthly,'DEL MES')}</section><section class="card"><div class="finance-filter-heading"><div><p class="eyebrow">RESUMEN ANUAL</p><h2>Ingresos, gastos y resultado por mes</h2></div><form method="GET" class="finance-filter"><input type="hidden" name="mes" value="${month}"><label>Año<select name="anio">${yearOptions}</select></label><button class="btn btn-secondary">Consultar</button><a class="btn btn-primary" href="/admin/finanzas_pdf.php?periodo=anual&anio=${year}">Descargar PDF anual</a></form></div>${summary(annual,'DEL AÑO')}<div class="table-scroll"><table class="data-table finance-table"><thead><tr><th>Mes</th><th>Ingresos</th><th>Gastos</th><th>Ganancia / pérdida</th></tr></thead><tbody>${annualRows}</tbody></table></div></section><section class="card"><h2>Gastos registrados</h2><div class="table-scroll"><table class="data-table expenses-table"><thead><tr><th>Concepto</th><th>Monto</th><th>Tipo</th><th>Inicio</th><th>Final</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${expenseRows||'<tr><td colspan="7">No hay gastos registrados.</td></tr>'}</tbody></table></div></section><script>(()=>{const panel=document.getElementById('nuevo-gasto'),open=document.querySelector('[data-reveal="nuevo-gasto"]'),close=document.querySelector('[data-close-expense]'),frequency=document.querySelector('[data-expense-frequency]'),end=document.querySelector('[data-expense-end]');const sync=()=>end.hidden=!['mensual','anual'].includes(frequency.value);open?.addEventListener('click',()=>{panel.hidden=false;open.setAttribute('aria-expanded','true');panel.querySelector('input:not([type=hidden])')?.focus()});close?.addEventListener('click',()=>{panel.hidden=true;open.setAttribute('aria-expanded','false');open.focus()});frequency?.addEventListener('change',sync);sync()})();</script>`;
-  html(res,layout('Finanzas',content+orderChoices+breakdown+originScript,true,await unread()));
+  const content=`<div class="page-heading split"><div><p class="eyebrow">CONTROL FINANCIERO</p><h1>Finanzas</h1><p>Consulta ingresos recibidos, gastos y el resultado del negocio.</p></div><button type="button" class="btn btn-primary" data-reveal="nuevo-gasto">Registrar gasto</button></div>${error?`<p class="error-banner">${esc(error)}</p>`:''}${success?`<p class="success-banner">${esc(success)}</p>`:''}<section id="nuevo-gasto" class="card reveal-panel" hidden><div class="reveal-panel-heading"><h2>Registro de gasto</h2><button type="button" class="btn btn-secondary" data-close-expense>Cerrar</button></div><form method="POST" class="form-grid" data-expense-origin><input type="hidden" name="action" value="create_expense">${originFields()}<label>Concepto<input name="concepto" required></label><label>Monto<input type="number" min="0.01" step="0.01" name="monto" required></label><label>Tipo<select name="frecuencia" data-expense-frequency><option value="unica">Una sola ocasión</option><option value="mensual">Mensualidad</option><option value="anual">Anualmente</option></select></label><label>Fecha inicial<input type="date" name="fecha_inicio" required></label><label data-expense-end hidden>Fecha final (opcional)<input type="date" name="fecha_fin"></label><button class="btn btn-primary">Guardar gasto</button></form></section><section class="card"><div class="finance-filter-heading"><div><p class="eyebrow">RESUMEN MENSUAL</p><h2>Resultado del mes</h2></div><form method="GET" class="finance-filter"><label>Mes<select name="mes">${monthOptions}</select></label><input type="hidden" name="anio" value="${year}"><button class="btn btn-secondary">Consultar</button><a class="btn btn-primary" href="/admin/finanzas_pdf.php?periodo=mensual&mes=${month}">Descargar PDF mensual</a></form></div>${summary(monthly,'DEL MES')}</section>${breakdown}<section class="card"><div class="finance-filter-heading"><div><p class="eyebrow">RESUMEN ANUAL</p><h2>Ingresos, gastos y resultado por mes</h2></div><form method="GET" class="finance-filter"><input type="hidden" name="mes" value="${month}"><label>Año<select name="anio">${yearOptions}</select></label><button class="btn btn-secondary">Consultar</button><a class="btn btn-primary" href="/admin/finanzas_pdf.php?periodo=anual&anio=${year}">Descargar PDF anual</a></form></div>${summary(annual,'DEL AÑO')}<div class="table-scroll"><table class="data-table finance-table"><thead><tr><th>Mes</th><th>Ingresos</th><th>Gastos</th><th>Ganancia / pérdida</th></tr></thead><tbody>${annualRows}</tbody></table></div></section><details class="card"><summary class="btn btn-secondary">Administrar gastos</summary><div class="table-scroll"><table class="data-table expenses-table"><thead><tr><th>Concepto</th><th>Monto</th><th>Tipo</th><th>Inicio</th><th>Final</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${expenseRows||'<tr><td colspan="7">No hay gastos registrados.</td></tr>'}</tbody></table></div></details><script>(()=>{const panel=document.getElementById('nuevo-gasto'),open=document.querySelector('[data-reveal="nuevo-gasto"]'),close=document.querySelector('[data-close-expense]'),frequency=document.querySelector('[data-expense-frequency]'),end=document.querySelector('[data-expense-end]');const sync=()=>end.hidden=!['mensual','anual'].includes(frequency.value);open?.addEventListener('click',()=>{panel.hidden=false;open.setAttribute('aria-expanded','true');panel.querySelector('input:not([type=hidden])')?.focus()});close?.addEventListener('click',()=>{panel.hidden=true;open.setAttribute('aria-expanded','false');open.focus()});frequency?.addEventListener('change',sync);sync()})();</script>`;
+  html(res,layout('Finanzas',content+orderChoices+originScript,true,await unread()));
+}
+
+function brandedPdfDocument(doc,title,sections) {
+  const palette={berry:'#C2285A',ink:'#4B2A31',rose:'#EE8CA3',blush:'#FBE3E8',cream:'#FFF6F2'};
+  const width=doc.page.width-90, margin=45;
+  doc.registerFont('Brand',`${process.cwd()}/fonts/DMSans-Regular.ttf`);
+  doc.registerFont('Brand Bold',`${process.cwd()}/fonts/DMSans-Bold.ttf`);
+  const header=()=>{
+    doc.rect(10,10,doc.page.width-20,doc.page.height-20).fill(palette.cream).strokeColor(palette.rose).stroke();
+    doc.image(`${process.cwd()}/img/sello-etiqueta-frambuesa.png`,margin,30,{fit:[50,50]});
+    doc.font('Brand Bold').fontSize(20).fillColor(palette.berry).text(title,margin+65,41,{width:width-65});
+    doc.fontSize(9).fillColor(palette.ink).text('mtydulcecapricho@gmail.com',margin+65,71,{width:width-65});
+    doc.y=105;
+  };
+  const ensure=height=>{if(doc.y+height>doc.page.height-48){doc.addPage();header();}};
+  const banner=title=>{
+    const y=doc.y;
+    doc.roundedRect(margin,y,width,28,6).fill(palette.berry);
+    doc.font('Brand Bold').fontSize(11).fillColor(palette.cream).text(title,margin+10,y+7,{width:width-20});
+    doc.y=y+34;
+  };
+  header();
+  for(const section of sections){
+    if(section.newPage){doc.addPage();header();}
+    ensure(65);
+    banner(section.title);
+    for(const raw of section.lines){
+      const line=String(raw).normalize('NFC').replace(/Ð/g,'');
+      doc.font('Brand').fontSize(10);
+      const height=doc.heightOfString(line,{width:width-20});
+      if(doc.y+Math.min(height,30)+14>doc.page.height-48){doc.addPage();header();banner(section.title+' · continuación');}
+      const y=doc.y;
+      if(height<doc.page.height-160)doc.roundedRect(margin,y,width,height+10,4).fill(palette.blush);
+      doc.fillColor(palette.ink).text(line,margin+10,y+5,{width:width-20});
+      doc.y+=9;
+    }
+    doc.y+=12;
+  }
+}
+
+function writeBrandedPdf(res,title,filename,sections,inline=false){
+  res.statusCode=200;
+  res.setHeader('Content-Type','application/pdf');
+  res.setHeader('Content-Disposition',`${inline?'inline':'attachment'}; filename="${filename}"`);
+  const doc=new PDFDocument({size:'A4',margin:45,info:{Title:title,Author:'Dulce Capricho'}});
+  doc.pipe(res);
+  brandedPdfDocument(doc,title,sections);
+  doc.end();
 }
 
 function renderFinancialPdfDocument(doc,data,periodLabel) {
-  const rose='#b85d67',roseSoft='#fff7f5',ink='#292323',muted='#756968',gold='#d69a4a';
-  const width=doc.page.width,height=doc.page.height,margin=48,contentWidth=width-margin*2;
-  const regular=`${process.cwd()}/fonts/DMSans-Regular.ttf`,bold=`${process.cwd()}/fonts/DMSans-Bold.ttf`,logo=`${process.cwd()}/img/dulce-capricho-vertical.png`;
-  doc.registerFont('DM Sans Finance',regular).registerFont('DM Sans Finance Bold',bold);
-  const decorate=()=>{doc.rect(8,8,width-16,height-16).fill('#f4d3d2');doc.rect(13,13,width-26,height-26).fill('#fffdfc');doc.rect(20,20,width-40,height-40).lineWidth(.65).strokeColor(gold).stroke();};
-  const footer=()=>{doc.font('DM Sans Finance').fontSize(8.8).fillColor(ink).text('(81) 2616 8533 · mtydulcecapricho@gmail.com',margin,height-58,{width:contentWidth,align:'center'});};
-  decorate();doc.image(logo,margin,45,{fit:[95,95]});
-  doc.font('Times-Roman').fontSize(26).fillColor(rose).text('RESUMEN FINANCIERO',165,57,{width:380,align:'center',characterSpacing:1.4});
-  doc.font('DM Sans Finance Bold').fontSize(9).fillColor(rose).text(periodLabel.toLocaleUpperCase('es-MX'),165,96,{width:380,align:'center',characterSpacing:1});
-  const boxY=145,gap=10,boxW=(contentWidth-gap*2)/3;
-  [{label:'INGRESOS',value:data.totalIncome},{label:'GASTOS',value:data.totalExpense},{label:data.net>=0?'GANANCIA':'PÉRDIDA',value:data.net}].forEach((item,index)=>{const x=margin+index*(boxW+gap);doc.roundedRect(x,boxY,boxW,68,9).fill(index===2?rose:roseSoft).strokeColor(index===2?rose:'#edcdb8').lineWidth(.7).stroke();doc.font('DM Sans Finance Bold').fontSize(7.5).fillColor(index===2?'#fff':rose).text(item.label,x+13,boxY+15,{width:boxW-26,characterSpacing:.8});doc.font('DM Sans Finance Bold').fontSize(14).fillColor(index===2?'#fff':rose).text(money(item.value),x+13,boxY+35,{width:boxW-26});});
-  let y=240;
-  const continuation=title=>{footer();doc.addPage({size:'A4',margin:0});decorate();doc.font('Times-Roman').fontSize(22).fillColor(rose).text('RESUMEN FINANCIERO',margin,48,{width:contentWidth,align:'center',characterSpacing:1.1});doc.font('DM Sans Finance Bold').fontSize(8).fillColor(rose).text(title,margin,82,{width:contentWidth,align:'center',characterSpacing:.8});y=115;};
-  const ensureSpace=(required,title)=>{if(y+required>height-80)continuation(title);};
-  doc.roundedRect(margin,y,contentWidth,30,6).fill(rose);doc.font('DM Sans Finance Bold').fontSize(8).fillColor('#fff').text('PERIODO',margin+14,y+10,{width:150,characterSpacing:.8}).text('INGRESOS',margin+190,y+10,{width:90,align:'right'}).text('GASTOS',margin+300,y+10,{width:80,align:'right'}).text('RESULTADO',margin+390,y+10,{width:100,align:'right'});y+=36;
-  for(const row of data.rows){ensureSpace(38,'CONTINUACIÓN');doc.roundedRect(margin,y,contentWidth,32,5).fill(roseSoft);doc.font('DM Sans Finance').fontSize(8.5).fillColor(ink).text(row.label,margin+14,y+11,{width:160}).text(money(row.income),margin+190,y+11,{width:90,align:'right'}).text(money(row.expense),margin+300,y+11,{width:80,align:'right'});doc.font('DM Sans Finance Bold').fillColor(row.net>=0?'#377a62':'#a84258').text(money(row.net),margin+390,y+11,{width:100,align:'right'});y+=38;}
-  if(data.month){
-    const sectionTitle=title=>{ensureSpace(52,title);y+=14;doc.roundedRect(margin,y,contentWidth,30,6).fill('#fff1ef').strokeColor(rose).lineWidth(.8).stroke();doc.font('DM Sans Finance Bold').fontSize(9).fillColor(rose).text(title,margin+14,y+10,{width:contentWidth-28,characterSpacing:1});y+=38;};
-    const paymentHeader=()=>{ensureSpace(30,'PAGOS RECIBIDOS');doc.roundedRect(margin,y,contentWidth,26,5).fill(rose);doc.font('DM Sans Finance Bold').fontSize(7.2).fillColor('#fff').text('FECHA',margin+12,y+9,{width:74,characterSpacing:.55}).text('CLIENTE Y EVENTO',margin+98,y+9,{width:205,characterSpacing:.55}).text('MÉTODO',margin+313,y+9,{width:78,characterSpacing:.55}).text('MONTO',margin+402,y+9,{width:80,align:'right',characterSpacing:.55});y+=31;};
-    sectionTitle('PAGOS RECIBIDOS');paymentHeader();
-    if(!data.paymentDetails.length){doc.roundedRect(margin,y,contentWidth,34,5).fill(roseSoft);doc.font('DM Sans Finance').fontSize(8.4).fillColor(muted).text('No se registraron pagos durante este mes.',margin+14,y+12,{width:contentWidth-28});y+=40;}
-    for(const payment of data.paymentDetails){
-      const detail=`${payment.cliente_nombre} · ${payment.nombre_evento||`Pedido #${payment.pedido_id}`}`;
-      const textHeight=doc.font('DM Sans Finance').fontSize(7.8).heightOfString(detail,{width:200,lineGap:1});
-      const rowHeight=Math.max(36,textHeight+16);
-      if(y+rowHeight>height-80){continuation('PAGOS RECIBIDOS');paymentHeader();}
-      doc.roundedRect(margin,y,contentWidth,rowHeight,5).fill(roseSoft);
-      doc.font('DM Sans Finance').fontSize(7.7).fillColor(ink).text(displayDate(payment.fecha_pago),margin+12,y+12,{width:74}).text(detail,margin+98,y+(rowHeight-textHeight)/2,{width:200,lineGap:1}).text(payment.metodo,margin+313,y+12,{width:78});
-      doc.font('DM Sans Finance Bold').fillColor(rose).text(money(payment.monto),margin+402,y+12,{width:80,align:'right'});y+=rowHeight+5;
-    }
-    const expenseHeader=()=>{ensureSpace(30,'DESGLOSE DE GASTOS');doc.roundedRect(margin,y,contentWidth,26,5).fill(rose);doc.font('DM Sans Finance Bold').fontSize(7.2).fillColor('#fff').text('CONCEPTO',margin+12,y+9,{width:235,characterSpacing:.55}).text('TIPO',margin+260,y+9,{width:115,characterSpacing:.55}).text('IMPORTE DEL MES',margin+390,y+9,{width:92,align:'right',characterSpacing:.55});y+=31;};
-    sectionTitle('DESGLOSE DE GASTOS');expenseHeader();
-    if(!data.expenseDetails.length){doc.roundedRect(margin,y,contentWidth,34,5).fill(roseSoft);doc.font('DM Sans Finance').fontSize(8.4).fillColor(muted).text('No se registraron gastos aplicables durante este mes.',margin+14,y+12,{width:contentWidth-28});y+=40;}
-    for(const expense of data.expenseDetails){
-      const frequency=expense.frecuencia==='mensual'?'Mensualidad':expense.frecuencia==='anual'?'Anualidad':'Una ocasión';
-      const textHeight=doc.font('DM Sans Finance').fontSize(7.8).heightOfString(expense.concepto,{width:230,lineGap:1});
-      const rowHeight=Math.max(34,textHeight+16);
-      if(y+rowHeight>height-80){continuation('DESGLOSE DE GASTOS');expenseHeader();}
-      doc.roundedRect(margin,y,contentWidth,rowHeight,5).fill(roseSoft);
-      doc.font('DM Sans Finance').fontSize(7.8).fillColor(ink).text(expense.concepto,margin+12,y+(rowHeight-textHeight)/2,{width:230,lineGap:1}).text(frequency,margin+260,y+11,{width:115});
-      doc.font('DM Sans Finance Bold').fillColor(rose).text(money(expense.importe_periodo),margin+390,y+11,{width:92,align:'right'});y+=rowHeight+5;
-    }
+  const sections=[{title:'Resumen',lines:[`Ingresos: ${money(data.totalIncome)}`,`Gastos: ${money(data.totalExpense)}`,`Monto Final: ${money(data.net)}`]}];
+  for(const row of data.rows){
+    const [year,month]=row.key.split('-').map(Number);
+    const first=row.key+'-01',last=sqlDate(new Date(Date.UTC(year,month,0)));
+    const payments=data.paymentDetails.filter(item=>sqlDate(item.fecha_pago).slice(0,7)===row.key);
+    const expenses=data.expenses.map(item=>[item,expenseAmountForPeriod(item,first,last)]).filter(([,amount])=>amount>0);
+    if(!data.month) sections.push({title:row.label,newPage:true,lines:[`Ingresos: ${money(row.income)} · Gastos: ${money(row.expense)} · Monto Final: ${money(row.net)}`]});
+    sections.push({title:'Pagos recibidos · '+row.label,lines:payments.length?payments.map(item=>`${displayDate(item.fecha_pago)} · Pedido #${item.pedido_id} · ${item.cliente_nombre} · ${item.nombre_evento||''} · ${item.metodo} · ${money(item.monto)}`):['Sin pagos registrados.']});
+    sections.push({title:'Desglose de gastos · '+row.label,lines:expenses.length?expenses.map(([item,amount])=>`${item.concepto} · ${item.pedido_id?'Pedido #'+item.pedido_id:'Externo'} · ${item.frecuencia} · ${displayDate(item.fecha_inicio)} · ${money(amount)}`):['Sin gastos registrados.']});
   }
-  footer();
+  brandedPdfDocument(doc,'Resumen financiero · '+periodLabel,sections);
 }
-
 async function writeFinancialPdf(res,url) {
   const annual=url.searchParams.get('periodo')==='anual';
   const year=yearKey(url.searchParams.get('anio')),month=monthKey(url.searchParams.get('mes'));
@@ -1395,7 +1421,7 @@ async function writeFinancialPdf(res,url) {
   const label=annual?`Año ${year}`:new Date(`${month}-15T12:00:00`).toLocaleDateString('es-MX',{month:'long',year:'numeric'});
   const filename=`Resumen financiero - ${label}.pdf`,ascii=filename.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\x20-\x7E]/g,'');
   res.statusCode=200;res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition',`attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
-  const doc=new PDFDocument({size:'A4',margin:0,info:{Title:`Resumen financiero ${label}`,Author:"Dulce Capricho"}});doc.pipe(res);renderFinancialPdfDocument(doc,data,label);doc.end();
+  const doc=new PDFDocument({size:'A4',margin:45,info:{Title:`Resumen financiero ${label}`,Author:"Dulce Capricho"}});doc.pipe(res);renderFinancialPdfDocument(doc,data,label);doc.end();
 }
 
 function renderOrderPdfDocument(doc, order) {
@@ -1451,22 +1477,22 @@ function renderOrderPdfDocument(doc, order) {
   };
 
   decoratePage();
-  doc.image(logoPath,43,67,{fit:[182,182],align:'center',valign:'center'});
-  const titleX=231;
+  doc.image(logoPath,43,67,{fit:[88,88],align:'center',valign:'center'});
+  const titleX=149;
   doc.font('Times-Roman').fontSize(31).fillColor(roseDark).text('CONTRATACIÓN',titleX,58,{width:318,align:'center',characterSpacing:2.5});
   doc.font('Times-Italic').fontSize(29).fillColor(ink).text('de servicio',titleX+31,91,{width:257,align:'center'});
 
-  const infoX=248;
+  const infoX=143;
   const infoWidth=pageWidth-infoX-43;
   const infoGap=8;
-  const infoLeftWidth=188;
+  const infoLeftWidth=195;
   const infoRightWidth=infoWidth-infoLeftWidth-infoGap;
   doc.font('DM Sans Bold').fontSize(8.1).fillColor(roseDark).text('DATOS DEL PEDIDO:',infoX,126,{width:infoWidth,characterSpacing:1.05});
   const infoCard=(x,y,width,label,value) => {
     doc.roundedRect(x,y,width,34,6).fill(blushSoft);
     doc.roundedRect(x,y,3.5,34,1.75).fill(rose);
     doc.font('DM Sans Bold').fontSize(6.2).fillColor(roseDark).text(label.toLocaleUpperCase('es-MX'),x+11,y+5,{width:width-20,characterSpacing:.55});
-    doc.font('DM Sans').fontSize(7.7).fillColor(ink).text(value,x+11,y+15,{width:width-20,height:16,ellipsis:true,lineGap:0});
+    doc.font('DM Sans').fontSize(7.7).fillColor(ink).text(value,x+11,y+15,{width:width-20,height:24,lineGap:0});
   };
   const leftDetails=[
     ['Cliente',String(order.cliente_nombre || 'SIN REGISTRO').toLocaleUpperCase('es-MX')],
@@ -1580,13 +1606,13 @@ function renderOrderPdfDocument(doc, order) {
 }
 
 function renderPaymentsPdfDocument(doc, order) {
-  const rose='#c97078';
-  const roseDark='#b85d67';
-  const blush='#f7dfe1';
-  const blushSoft='#fff7f5';
-  const gold='#d69a4a';
-  const ink='#262222';
-  const muted='#756968';
+  const rose='#C2285A';
+  const roseDark='#C2285A';
+  const blush='#FBE3E8';
+  const blushSoft='#FFF6F2';
+  const gold='#EE8CA3';
+  const ink='#4B2A31';
+  const muted='#4B2A31';
   const pageWidth=doc.page.width;
   const pageHeight=doc.page.height;
   const margin=58;
@@ -1605,10 +1631,10 @@ function renderPaymentsPdfDocument(doc, order) {
   doc.registerFont('DM Sans',regularFontPath).registerFont('DM Sans Bold',boldFontPath);
 
   const decoratePage=()=>{
-    doc.rect(8,8,pageWidth-16,pageHeight-16).fill('#f4d3d2');
-    doc.rect(13,13,pageWidth-26,pageHeight-26).fill('#fffdfc');
+    doc.rect(8,8,pageWidth-16,pageHeight-16).fill('#FBE3E8');
+    doc.rect(13,13,pageWidth-26,pageHeight-26).fill('#FBE3E8');
     doc.rect(20,20,pageWidth-40,pageHeight-40).lineWidth(.65).strokeColor(gold).stroke();
-    doc.rect(25,25,pageWidth-50,pageHeight-50).lineWidth(.4).strokeColor('#edc6c4').stroke();
+    doc.rect(25,25,pageWidth-50,pageHeight-50).lineWidth(.4).strokeColor('#FBE3E8').stroke();
   };
   const footer = () => {
     const footerWidth=300;
@@ -1621,7 +1647,7 @@ function renderPaymentsPdfDocument(doc, order) {
     const bannerWidth=contentWidth;
     const bannerHeight=27;
     doc.roundedRect(bannerX,y,bannerWidth,bannerHeight,7).fill(roseDark);
-    doc.roundedRect(bannerX,y,bannerWidth,bannerHeight,7).strokeColor('#984b55').lineWidth(.65).stroke();
+    doc.roundedRect(bannerX,y,bannerWidth,bannerHeight,7).strokeColor('#FBE3E8').lineWidth(.65).stroke();
     doc.font('Times-Bold').fontSize(11.6).fillColor('#ffffff').text(title,bannerX+24,y+7.9,{width:bannerWidth-48,align:'center',characterSpacing:1.15});
   };
   const tableHeading = y => {
@@ -1634,7 +1660,7 @@ function renderPaymentsPdfDocument(doc, order) {
   };
   const paymentRow=(payment,y,index)=>{
     const height=38;
-    doc.roundedRect(margin,y,contentWidth,height,6).fill(index%2 ? '#fffaf8' : blushSoft).strokeColor('#efd8d2').lineWidth(.45).stroke();
+    doc.roundedRect(margin,y,contentWidth,height,6).fill(index%2 ? '#FBE3E8' : blushSoft).strokeColor('#FBE3E8').lineWidth(.45).stroke();
     doc.roundedRect(margin,y,3.5,height,1.75).fill(rose);
     doc.font('DM Sans').fontSize(9).fillColor(ink);
     doc.text(shortDate(payment.fecha_pago),margin+16,y+13,{width:110});
@@ -1651,21 +1677,21 @@ function renderPaymentsPdfDocument(doc, order) {
   };
 
   decoratePage();
-  doc.image(logoPath,43,58,{fit:[172,172],align:'center',valign:'center'});
-  const titleX=231;
+  doc.image(logoPath,43,58,{fit:[88,88],align:'center',valign:'center'});
+  const titleX=149;
   doc.font('Times-Roman').fontSize(28).fillColor(roseDark).text('DESGLOSE DE PAGOS',titleX,70,{width:318,align:'center',characterSpacing:1.5});
 
-  const infoX=248;
+  const infoX=143;
   const infoWidth=pageWidth-infoX-43;
   const infoGap=8;
-  const infoLeftWidth=188;
+  const infoLeftWidth=195;
   const infoRightWidth=infoWidth-infoLeftWidth-infoGap;
   doc.font('DM Sans Bold').fontSize(8.1).fillColor(roseDark).text('DATOS DEL PEDIDO:',infoX,109,{width:infoWidth,characterSpacing:1.05});
   const infoCard=(x,y,width,label,value)=>{
     doc.roundedRect(x,y,width,34,6).fill(blushSoft);
     doc.roundedRect(x,y,3.5,34,1.75).fill(rose);
     doc.font('DM Sans Bold').fontSize(6.2).fillColor(roseDark).text(label.toLocaleUpperCase('es-MX'),x+11,y+5,{width:width-20,characterSpacing:.55});
-    doc.font('DM Sans').fontSize(7.7).fillColor(ink).text(String(value || 'SIN REGISTRO'),x+11,y+15,{width:width-20,height:16,ellipsis:true,lineGap:0});
+    doc.font('DM Sans').fontSize(7.7).fillColor(ink).text(String(value || 'SIN REGISTRO'),x+11,y+15,{width:width-20,height:24,lineGap:0});
   };
   const leftDetails=[
     ['Cliente',String(order.cliente_nombre || 'SIN REGISTRO').toLocaleUpperCase('es-MX')],
@@ -1685,7 +1711,7 @@ function renderPaymentsPdfDocument(doc, order) {
   const payments=[...order.payments].sort((a,b)=>new Date(a.fecha_pago)-new Date(b.fecha_pago));
   let y=tableHeading(sectionTop+32);
   if (!payments.length) {
-    doc.roundedRect(margin,y,contentWidth,48,6).fill(blushSoft).strokeColor('#efd8d2').lineWidth(.45).stroke();
+    doc.roundedRect(margin,y,contentWidth,48,6).fill(blushSoft).strokeColor('#FBE3E8').lineWidth(.45).stroke();
     doc.font('DM Sans').fontSize(9.4).fillColor(muted).text('NO HAY PAGOS REGISTRADOS',margin,y+18,{width:contentWidth,align:'center',characterSpacing:.8});
     y+=54;
   } else {
@@ -1710,7 +1736,7 @@ function renderPaymentsPdfDocument(doc, order) {
   const summaryGap=10;
   const summaryWidth=(contentWidth-summaryGap*2)/3;
   const summaryBox=(label,value,x,highlight=false)=>{
-    doc.roundedRect(x,summaryY,summaryWidth,70,10).fill(highlight ? rose : blushSoft).strokeColor(highlight ? roseDark : '#edcdb8').lineWidth(.6).stroke();
+    doc.roundedRect(x,summaryY,summaryWidth,70,10).fill(highlight ? rose : blushSoft).strokeColor(highlight ? roseDark : '#FBE3E8').lineWidth(.6).stroke();
     doc.font('DM Sans Bold').fontSize(7.5).fillColor(highlight ? '#ffffff' : roseDark).text(label,x+14,summaryY+15,{width:summaryWidth-28,characterSpacing:.8});
     doc.font('DM Sans Bold').fontSize(14).fillColor(highlight ? '#ffffff' : roseDark).text(amount(value),x+14,summaryY+35,{width:summaryWidth-28});
   };
@@ -1774,6 +1800,7 @@ async function dispatchAdmin(req,res,url,current,page) {
   if (page==='descuentos.php') return discountsPage(req,res);
   if (page==='cotizaciones.php') return quotesPage(req,res,url);
   if (page==='pedidos.php') return ordersPage(req,res,url);
+  if (page==='comprobante_pago.php') return paymentReceipt(res,url);
   if (page==='pagos.php') return paymentsPage(req,res,url);
   if (page==='historial_pagos.php') return paymentHistoryPage(req,res,url);
   if (page==='ver_pedido.php') return orderDetail(req,res,url);
