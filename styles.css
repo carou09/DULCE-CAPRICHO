@@ -357,6 +357,19 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
 #quote-form { align-items:start; row-gap:16px; }
 #quote-form > * { min-width:0; }
 #quote-form .client-email-field { align-self:start; }
+#quote-form.quote-workspace { grid-template-columns:minmax(0,1fr); }
+.quote-group { min-width:0; margin:0; padding:14px 16px 16px; border:1px solid var(--line); border-radius:10px; }
+.quote-group legend { padding:0 7px; color:var(--rose-dark); font-weight:700; }
+.quote-grid { display:grid; gap:14px; align-items:start; }
+.quote-grid-2 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.quote-grid-3 { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.quote-grid > *, .quote-footer > * { min-width:0; }
+.quote-span,.quote-grid .quote-email { grid-column:1/-1; }
+.quote-footer { display:flex; gap:14px; align-items:end; justify-content:flex-end; flex-wrap:wrap; }
+@media(max-width:760px) {
+  .quote-grid-2,.quote-grid-3 { grid-template-columns:minmax(0,1fr); }
+  .quote-footer > * { width:100%; }
+}
 .portal-user-card .user-card-label { color:var(--rose-dark); font-weight:800; }
 .user-actions .btn-secondary { background:#f4dce4; border-color:#e6b7c7; color:#782342; }
 .user-actions .btn-secondary:hover { background:#efcbd8; }
