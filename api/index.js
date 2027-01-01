@@ -122,20 +122,6 @@ async function ensureOrderSnapshotSchema() {
       const [lockRows] = await conn.query("SELECT GET_LOCK('ugalde_order_snapshot_schema',10) acquired");
       locked = Number(lockRows[0]?.acquired) === 1;
       if (!locked) throw new Error('No fue posible bloquear la migración de pedidos');
-      if (!existing.has('rol')) {
-        await conn.query("ALTER TABLE administradores ADD COLUMN rol ENUM('administrador','manager','empleado') NULL");
-      }
-      await conn.query(`UPDATE administradores SET rol=CASE
-        WHEN LOWER(username)='admin_principal' THEN 'administrador'
-        WHEN LOWER(username) IN ('admin_valeria','admin_carolina') THEN 'manager'
-        ELSE 'empleado' END WHERE rol IS NULL`);
-      const [clientColumns] = await conn.query("SHOW COLUMNS FROM clientes LIKE 'apellidos'");
-      if (!clientColumns.length) await conn.query("ALTER TABLE clientes ADD COLUMN apellidos VARCHAR(100) NULL");
-      await conn.query(`CREATE TABLE IF NOT EXISTS cotizaciones (
-        id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-        datos LONGTEXT NOT NULL,
-        creada TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB`);
       const [serviceColumns]=await conn.query('SHOW COLUMNS FROM `servicios_adicionales`');
       if(!new Set(serviceColumns.map(column=>column.Field)).has('descripcion'))await conn.query('ALTER TABLE `servicios_adicionales` ADD COLUMN `descripcion` TEXT NULL AFTER `precio`');
       const requiredColumns = {
@@ -241,6 +227,20 @@ async function ensurePortalSchema() {
       if(!locked)throw new Error('No fue posible bloquear la migración del portal');
       const [adminColumns]=await conn.query('SHOW COLUMNS FROM `administradores`');
       const existing=new Set(adminColumns.map(column=>column.Field));
+      if (!existing.has('rol')) {
+        await conn.query("ALTER TABLE administradores ADD COLUMN rol ENUM('administrador','manager','empleado') NULL");
+      }
+      await conn.query(`UPDATE administradores SET rol=CASE
+        WHEN LOWER(username)='admin_principal' THEN 'administrador'
+        WHEN LOWER(username) IN ('admin_valeria','admin_carolina') THEN 'manager'
+        ELSE 'empleado' END WHERE rol IS NULL`);
+      const [clientColumns] = await conn.query("SHOW COLUMNS FROM clientes LIKE 'apellidos'");
+      if (!clientColumns.length) await conn.query("ALTER TABLE clientes ADD COLUMN apellidos VARCHAR(100) NULL");
+      await conn.query(`CREATE TABLE IF NOT EXISTS cotizaciones (
+        id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        datos LONGTEXT NOT NULL,
+        creada TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB`);
       if(!existing.has('activo'))await conn.query('ALTER TABLE `administradores` ADD COLUMN `activo` TINYINT(1) NOT NULL DEFAULT 1');
       if(!existing.has('fecha_actualizacion'))await conn.query('ALTER TABLE `administradores` ADD COLUMN `fecha_actualizacion` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
       const [serviceColumns]=await conn.query('SHOW COLUMNS FROM `servicios_adicionales`');
