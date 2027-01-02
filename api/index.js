@@ -891,7 +891,8 @@ async function ordersPage(req, res, url) {
   const finished = await query(`${baseSql} WHERE (p.entregado=1 OR p.cancelado=1) AND COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) LIKE ? ORDER BY COALESCE(p.fecha_cancelacion,p.fecha_entrega_real) DESC`,[`%${finishedSearch}%`]);
   const orderCards = rows => rows.map(r=>{
     const state=r.cancelado?'Cancelado':r.entregado?'Finalizado':'Actual';
-    return `<article class="order-expand"><div class="order-expand-header"><details><summary><strong>#${r.id} · ${esc(r.cliente_nombre)}</strong><span>${displayDate(r.fecha_evento)} · ${state}</span><span>${money(r.precio_final)}${!r.cancelado&&Number(r.precio_final)>Number(r.pagado)?' · Saldo '+money(Number(r.precio_final)-Number(r.pagado)):''}</span></summary><div class="order-expand-body"><h3>${esc(r.nombre_evento||'Evento')}</h3><p>${esc(r.invitacion_nombre)}</p><p>Pagado: ${money(r.pagado)}</p><a class="btn btn-secondary" href="/admin/ver_pedido.php?id=${r.id}">Ver detalle del pedido</a></div></details><a class="btn btn-secondary order-history-link" href="/admin/historial_pagos.php?id=${r.id}"><span>Historial</span><span class="order-history-long"> de pagos</span></a></div></article>`;
+    const paid=Number(r.pagado)||0,total=r.cancelado?paid:Number(r.precio_final);
+    return `<article class="order-card"><div><span class="status ${r.cancelado?'cancelled':paid>=total?'paid':'pending'}">${r.cancelado?'Cancelado':paid>=total?'Liquidado':state}</span><h3><a href="/admin/ver_pedido.php?id=${r.id}">${esc(r.cliente_nombre)}</a></h3><p>${esc(r.nombre_evento||'Evento')} · ${displayDate(r.fecha_evento)}</p><p>${esc(r.invitacion_nombre)}</p></div><div class="order-money"><strong>${money(paid)}</strong><small>Recibido de ${money(total)}</small></div><a class="btn btn-secondary" href="/admin/historial_pagos.php?id=${r.id}">Historial de pagos</a></article>`;
   }).join('') || '<p class="empty-state">No se encontraron pedidos.</p>';
   const clientOptions = clients.map(c=>`<option value="${c.id}">${esc(c.nombre)}</option>`).join('');
   const clientPickerOptions = clients.map(c=>`<button type="button" class="client-picker-option" role="option" data-client-option data-client-id="${c.id}" data-client-name="${esc(c.nombre)}" data-client-filter="${esc(String(c.nombre).toLocaleLowerCase('es-MX'))}">${esc(c.nombre)}</button>`).join('') || '<p class="empty-state">No hay clientes registrados.</p>';
@@ -1520,6 +1521,10 @@ function renderPaymentsPdfDocument(doc,order) {
     history.length?{title:'Historial de pagos',columns:['Fecha','Método','Monto (MXN)'],rows:[...history,['Total pagado','',totals[1]]]}:{title:'Historial de pagos',lines:['Sin pagos registrados.']},
     {title:'Resumen económico',columns:['Total del pedido','Total pagado','Saldo pendiente'],rows:[totals]}
   ],`Pedido #${order.id} · ${status}`);
+}
+
+function cleanDownloadComponent(value) {
+  return String(value || 'Cliente').replace(/[<>:"/\\|?*\u0000-\u001F]/g,' ').replace(/\s+/g,' ').trim().slice(0,100) || 'Cliente';
 }
 
 function writePdf(res, order, paymentsOnly = false) {
