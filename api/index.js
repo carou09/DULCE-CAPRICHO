@@ -695,9 +695,17 @@ async function quotesPage(req,res,url) {
       ['Descuento',data.descuento?money(data.descuento):'Sin descuento'],['Notas',data.notas],['Total',money(data.total)]
     ];
     if (url.searchParams.has('pdf')) {
+      const pick=labels=>details.filter(([key,value])=>labels.includes(key)&&value&&!/^(no aplica|sin dato|sin fecha|sin fecha y hora)$/i.test(value));
+      const phone=String(data.telefono||'').replace(/^(\d{2})(\d{4})(\d{4})$/,'($1) $2 $3');
+      const customer=pick(['Nombre del cliente','Correo electrónico']);
+      if(phone)customer.splice(1,0,['Teléfono',phone]);
+      const expiry=displayDate(selected.vence);
       return writeBrandedPdf(res,`Cotización #${id}`,`Cotizacion-${id}.pdf`,[
-        {title:'Datos de la cotización',lines:[['Cotización válida hasta',new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(selected.vence))],...details].filter(([,value])=>value&&!/^(no aplica|sin dato|sin descuento|sin fecha|sin fecha y hora)$/i.test(value)).map(([key,value])=>`${key}: ${value}`)}
-      ]);
+        {title:'Datos del cliente',fields:customer},
+        {title:'Evento y entrega',fields:pick(['Evento','Fecha y hora del evento','Fecha y hora de entrega','Fecha programada de liquidación'])},
+        {title:'Producto solicitado',fields:pick(['Pastel o postre']),lines:[data.descripcion,data.adicionales? 'Servicios adicionales: '+data.adicionales:'',data.notas?'Notas: '+data.notas:''].filter(Boolean)},
+        {title:'Resumen económico',fields:[...(Number(data.descuento)>0?[['Descuento',money(data.descuento)]]:[]),['Total',money(data.total)]]}
+      ],false,`Válida hasta el ${expiry}`);
     }
     const contract=data.pedido_id?`<a class="btn btn-secondary" href="/admin/ver_pedido.php?id=${Number(data.pedido_id)}">Ver pedido contratado</a>`:
       data.catalogo&&!selected.vencida?`<form method="POST" action="${base}"><input type="hidden" name="action" value="contratar"><input type="hidden" name="id" value="${id}"><button class="btn btn-primary">Contratar el servicio</button></form>`:'';
@@ -1400,7 +1408,8 @@ function brandedPdfDocument(doc,title,sections,subtitle='') {
     doc.font('Times-Roman').fontSize(page===1||heading!==title?26:19).fillColor(accent).text(heading,left+60,39,{width:width-60});
     if(sub)doc.font('Brand').fontSize(11).fillColor(ink).text(sub,left+60,70,{width:width-60});
     doc.moveTo(left,92).lineTo(left+width,92).strokeColor(border).stroke();
-    doc.font('Brand').fontSize(8).fillColor(ink).text([process.env.BUSINESS_PHONE,process.env.BUSINESS_EMAIL,`Página ${page}`].filter(Boolean).join(' · '),left,doc.page.height-38,{width,align:'center',lineBreak:false});
+    // Keep the footer within PDFKit's writable area to avoid an implicit page break.
+    doc.font('Brand').fontSize(8).fillColor(ink).text([process.env.BUSINESS_PHONE,process.env.BUSINESS_EMAIL,`Página ${page}`].filter(Boolean).join(' · '),left,doc.page.height-53,{width,align:'center',height:10});
     y=108;
   }
   function next(heading=title,sub='Continuación'){doc.addPage();header(heading,sub);}
@@ -1417,6 +1426,20 @@ function brandedPdfDocument(doc,title,sections,subtitle='') {
   for(const section of sections){
     if(section.newPage)next(section.title,'Resumen financiero anual · Desglose mensual');
     if(section.bookmark)doc.outline.addItem(section.bookmark);
+    if(section.kpis){
+      if(y+66>bottom)next();
+      const gap=12,cell=(width-2*gap)/3;
+      section.kpis.forEach(([label,value],i)=>{
+        const x=left+i*(cell+gap), good=section.net>=0;
+        const fill=i===2?(good?'#EAF7EF':'#FCE8EE'):'#FFFFFF';
+        const tone=i===2&&good?'#205C43':accent;
+        doc.roundedRect(x,y,cell,58,7).fillAndStroke(fill,i===2&&good?'#B9DDCB':border);
+        doc.font('Brand Bold').fontSize(8).fillColor(tone).text(label,x+12,y+10,{width:cell-24});
+        doc.fontSize(15).text(value,x+12,y+30,{width:cell-24,align:'right'});
+      });
+      y+=72;
+      if(!section.columns&&!section.fields&&!section.lines)continue;
+    }
     if(y+74>bottom)next();
     if(!section.newPage)heading(section.title);
     if(section.columns){
@@ -1477,15 +1500,15 @@ async function deliverPdf(res,title,filename,render,inline=false){
   });
 }
 
-function writeBrandedPdf(res,title,filename,sections,inline=false){
-  return deliverPdf(res,title,filename,doc=>brandedPdfDocument(doc,title,sections),inline);
+function writeBrandedPdf(res,title,filename,sections,inline=false,subtitle=''){
+  return deliverPdf(res,title,filename,doc=>brandedPdfDocument(doc,title,sections,subtitle),inline);
 }
 
 function renderFinancialPdfDocument(doc,data,periodLabel) {
   const totals=row=>[money(row.income),money(row.expense),money(row.net)];
-  const kpi=row=>({title:'Resumen',fields:['Ingresos','Gastos','Monto final'].map((label,i)=>[label,totals(row)[i]])});
+  const kpi=(row,period='MES')=>({title:'Resumen',net:row.net,kpis:['INGRESOS','GASTOS',balanceLabel(row.net).toUpperCase()].map((label,i)=>[`${label} DEL ${period}`,totals(row)[i]])});
   const year={income:data.totalIncome,expense:data.totalExpense,net:data.net};
-  const sections=[{...kpi(year),bookmark:data.month?undefined:'Resumen anual'}];
+  const sections=[{...kpi(year,data.month?'MES':'AÑO'),bookmark:data.month?undefined:'Resumen anual'}];
   if(!data.month)sections.push({title:'Resumen por mes',columns:['Mes','Ingresos','Gastos','Monto final'],rows:[...data.rows.map(row=>[row.label,...totals(row)]),['Total del año',...totals(year)]]});
   const empty=[];
   for(const row of data.rows){
@@ -1526,7 +1549,7 @@ function renderOrderPdfDocument(doc,order) {
   if(order.caracteristicas)sections.push({title:'Descripción del pedido',lines:[order.caracteristicas]});
   if(order.services?.length)sections.push({title:'Servicios adicionales',columns:['Servicio','Importe (MXN)'],rows:order.services.map(item=>[item.nombre,money(item.precio)])});
   if(order.notas?.trim()&&order.notas.trim()!==order.caracteristicas?.trim())sections.push({title:'Notas',lines:[order.notas]});
-  sections.push({title:'Resumen económico',columns:['Valor del servicio','Total pagado','Saldo pendiente'],rows:[orderPdfTotals(order)]});
+  sections.push({title:'Resumen económico',net:0,kpis:['VALOR DEL SERVICIO','TOTAL PAGADO','SALDO PENDIENTE'].map((label,i)=>[label,orderPdfTotals(order)[i]])});
   brandedPdfDocument(doc,'Contratación de servicio',sections,`Pedido #${order.id}`);
 }
 
@@ -1537,7 +1560,7 @@ function renderPaymentsPdfDocument(doc,order) {
   brandedPdfDocument(doc,'Desglose de pagos',[
     {title:'Datos del pedido',fields:orderPdfFields(order)},
     history.length?{title:'Historial de pagos',columns:['Fecha','Método','Monto (MXN)'],rows:[...history,['Total pagado','',totals[1]]]}:{title:'Historial de pagos',lines:['Sin pagos registrados.']},
-    {title:'Resumen económico',columns:['Total del pedido','Total pagado','Saldo pendiente'],rows:[totals]}
+    {title:'Resumen económico',net:0,kpis:['TOTAL DEL PEDIDO','TOTAL PAGADO','SALDO PENDIENTE'].map((label,i)=>[label,totals[i]])}
   ],`Pedido #${order.id} · ${status}`);
 }
 
