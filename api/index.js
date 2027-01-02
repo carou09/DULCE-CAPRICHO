@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { existsSync } from 'node:fs';
 import mysql from 'mysql2/promise';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
@@ -443,6 +444,7 @@ async function administrationPage(req,res,url,current) {
     else if (['create','rename'].includes(action) && !/^[\p{L}\p{N}_.-]{1,100}$/u.test(username)) error='Nombre de usuario inválido.';
     else if (['create','role'].includes(action) && !['manager','empleado'].includes(role)) error='Rol inválido.';
     else if (['create','password'].includes(action) && !passwordAllowed(password)) error='Usa al menos 8 caracteres, una mayúscula, una minúscula y un carácter especial.';
+    else if (action==='password' && password!==form.get('password_confirmation')) error='Las contraseñas deben coincidir.';
     else if (action==='password' && await passwordMatches(password,target.password)) error='La nueva contraseña debe ser distinta de la actual.';
     else if (action==='state' && !['1','0','delete'].includes(form.get('active'))) error='Estado inválido.';
     else if (action==='state' && form.get('active')==='delete' && form.get('confirmation')!==`Deseo eliminar el usuario ${target.username}`) error='Escribe exactamente la frase de confirmación.';
@@ -465,16 +467,16 @@ async function administrationPage(req,res,url,current) {
   const users=await query('SELECT username,activo,rol FROM administradores ORDER BY username');
   const roleOptions=selected=>['manager','empleado'].map(role=>`<option value="${role}" ${selected===role?'selected':''}>${roles[role]}</option>`).join('');
   const authorize=()=>passwordField('admin_password','Tu contraseña de administrador','current-password');
-  const editor=(user,action,title,fields)=>`<details><summary class="btn btn-secondary">${title}</summary><form method="POST"><input type="hidden" name="target" value="${esc(user.username)}"><input type="hidden" name="action" value="${action}">${fields}${authorize()}<button class="btn btn-primary">Guardar cambios</button><button type="button" class="btn btn-secondary" onclick="const form=this.form;form.reset();form.querySelectorAll('.password-field input[minlength]').forEach(checkPortalPassword);this.closest('details').open=false">Cancelar</button></form></details>`;
-  const cards=users.map(user=>`<article class="portal-user-card"><h3><strong class="user-card-label">Usuario:</strong> ${esc(user.username)}</h3><p><span class="status paid">${roles[user.rol]||'Empleado'}</span> <span class="status ${user.activo?'paid':'pending'}">${user.activo?'Activo':'Desactivado'}</span></p><div class="user-actions">${user.rol==='administrador'?'':[
+  const editor=(user,action,title,fields)=>`<section hidden data-user-panel="${action}"><h3>${title}</h3><form method="POST"><input type="hidden" name="target" value="${esc(user.username)}"><input type="hidden" name="action" value="${action}">${fields}${authorize()}<button class="btn btn-primary">Guardar cambios</button><button type="button" class="btn btn-secondary" onclick="const form=this.form;form.reset();form.querySelectorAll('.password-field input[minlength]').forEach(checkPortalPassword);this.closest('dialog').querySelector('[data-user-back]').click()">Cancelar</button></form></section>`;
+  const cards=users.map(user=>`<article class="portal-user-card"><h3><strong class="user-card-label">Usuario:</strong> ${esc(user.username)}</h3><p><span class="status paid">${roles[user.rol]||'Empleado'}</span> <span class="status ${user.activo?'paid':'pending'}">${user.activo?'Activo':'Desactivado'}</span></p>${user.rol==='administrador'?'':`<button class="btn btn-secondary" type="button" data-manage-user>Administrar usuario</button><dialog class="finance-expense-dialog user-dialog" aria-label="Administrar usuario"><button type="button" class="btn btn-secondary user-close" data-close-user aria-label="Cerrar">×</button><h2>Administrar usuario</h2><p>${esc(user.username)} · ${roles[user.rol]} · ${user.activo?'Activo':'Desactivado'}</p><div class="user-actions" data-user-options>${[['rename','Editar usuario'],['role','Editar rol del usuario'],['state','Editar estado'],['password','Crear nueva contraseña'],['delete','Eliminar usuario']].map(([key,label])=>`<button type="button" class="btn ${key==='delete'?'btn-danger':'btn-secondary'}" data-user-action="${key}">${label}</button>`).join('')}</div><button type="button" class="btn btn-secondary" data-user-back hidden>Volver</button>${[
     editor(user,'rename','Editar usuario',`<label>Nombre de usuario<input name="username" value="${esc(user.username)}" required></label>`),
     editor(user,'role','Editar rol del usuario',`<label>Rol<select name="role">${roleOptions(user.rol)}</select></label>`),
     editor(user,'state','Editar estado','<label>Estado<select name="active"><option value="1">Activar</option><option value="0">Desactivar</option></select></label>'),
-    editor(user,'password','Crear nueva contraseña',passwordField('password','Nueva contraseña')),
-    `<details><summary class="btn btn-danger">Eliminar usuario</summary><form method="POST"><input type="hidden" name="action" value="state"><input type="hidden" name="active" value="delete"><input type="hidden" name="target" value="${esc(user.username)}"><label>Escribe «Deseo eliminar el usuario ${esc(user.username)}»<input name="confirmation" required autocomplete="off"></label>${authorize()}<button class="btn btn-danger">Eliminar</button><button type="button" class="btn btn-secondary" onclick="const form=this.form;form.reset();form.querySelectorAll('.password-field input[minlength]').forEach(checkPortalPassword);this.closest('details').open=false">Cancelar</button></form></details>`
-  ].join('')}</div></article>`).join('');
+    editor(user,'password','Crear nueva contraseña',passwordField('password','Nueva contraseña')+passwordField('password_confirmation','Confirmar contraseña','off')),
+    `<section hidden data-user-panel="delete"><h3>Eliminar usuario</h3><form method="POST"><input type="hidden" name="action" value="state"><input type="hidden" name="active" value="delete"><input type="hidden" name="target" value="${esc(user.username)}"><label>Escribe «Deseo eliminar el usuario ${esc(user.username)}»<input name="confirmation" required autocomplete="off"></label>${authorize()}<button class="btn btn-danger">Eliminar</button><button type="button" class="btn btn-secondary" onclick="const form=this.form;form.reset();form.querySelectorAll('.password-field input[minlength]').forEach(checkPortalPassword);this.closest('dialog').querySelector('[data-user-back]').click()">Cancelar</button></form></section>`
+  ].join('')}</dialog>`}</article>`).join('');
   const notice=error?`<p class="error-banner">${esc(error)}</p>`:url.searchParams.has('guardado')?'<p class="success-banner">Cambio guardado.</p>':'';
-  html(res,layout('Administración',`<div class="page-heading split"><h1>Administración</h1><button type="button" class="btn btn-primary" aria-controls="register-user" aria-expanded="false" onclick="const panel=document.getElementById(\'register-user\');panel.hidden=!panel.hidden;this.setAttribute(\'aria-expanded\',String(!panel.hidden));if(!panel.hidden)panel.querySelector(\'[name=username]\').focus()">Registrar usuario</button></div>${notice}<section id="register-user" class="card" hidden><h2>Registrar usuario</h2><form method="POST" class="order-form compact"><input type="hidden" name="action" value="create"><label>Nombre de usuario<input name="username" required></label><label>Rol<select name="role">${roleOptions('empleado')}</select></label>${passwordField('password','Contraseña')}${authorize()}<button class="btn btn-primary">Crear usuario</button><button type="button" class="btn btn-secondary" onclick="this.form.reset();this.form.querySelectorAll(\'input[minlength]\').forEach(checkPortalPassword);const panel=this.closest(\'section\');panel.hidden=true;const trigger=document.querySelector(\'[aria-controls=register-user]\');trigger.setAttribute(\'aria-expanded\',\'false\');trigger.focus()">Cancelar</button></form></section><section class="card"><h2>Usuarios registrados</h2><div class="portal-users-grid">${cards}</div></section>${passwordRulesScript()}`,true,await unread()));
+  html(res,layout('Administración',`<div class="page-heading split"><h1>Administración</h1><button type="button" class="btn btn-primary" aria-controls="register-user" aria-expanded="false" onclick="const panel=document.getElementById(\'register-user\');panel.hidden=!panel.hidden;this.setAttribute(\'aria-expanded\',String(!panel.hidden));if(!panel.hidden)panel.querySelector(\'[name=username]\').focus()">Registrar usuario</button></div>${notice}<section id="register-user" class="card" hidden><h2>Registrar usuario</h2><form method="POST" class="order-form compact"><input type="hidden" name="action" value="create"><label>Nombre de usuario<input name="username" required></label><label>Rol<select name="role">${roleOptions('empleado')}</select></label>${passwordField('password','Contraseña')}${authorize()}<button class="btn btn-primary">Crear usuario</button><button type="button" class="btn btn-secondary" onclick="this.form.reset();this.form.querySelectorAll(\'input[minlength]\').forEach(checkPortalPassword);const panel=this.closest(\'section\');panel.hidden=true;const trigger=document.querySelector(\'[aria-controls=register-user]\');trigger.setAttribute(\'aria-expanded\',\'false\');trigger.focus()">Cancelar</button></form></section><section class="card"><h2>Usuarios registrados</h2><div class="portal-users-grid">${cards}</div></section>${passwordRulesScript()}<script src="/user-dialogs.js" defer></script>`,true,await unread()));
 }
 
 async function syncReminders() {
@@ -1370,7 +1372,7 @@ async function financesPage(req,res,url,current) {
     const expenses=monthly.expenseDetails.filter(item=>item.pedido_id===order.id);
     const received=income.reduce((sum,item)=>sum+Number(item.monto),0),spent=expenses.reduce((sum,item)=>sum+item.importe_periodo,0);
     const net=received-spent;
-    return `<details class="finance-order" name="finance-month-orders"><summary><span><strong>Pedido #${order.id} · ${esc(order.cliente_nombre)}</strong><small>${esc(order.nombre_evento)} · ${displayDate(order.fecha_evento)}</small></span><span class="finance-order-metrics"><span><small>Ingreso</small><strong>${money(received)}</strong></span><span><small>Gastos</small><strong>${money(spent)}</strong></span><strong class="financial-result ${net>0?'positive':net<0?'negative':''}"><small>${balanceLabel(net)}</small>${money(net)}</strong></span><span class="finance-chevron" aria-hidden="true">⌄</span></summary><div class="finance-order-body"><h3>Información del pedido</h3>
+    return `<details class="finance-order" name="finance-month-orders"><summary><span><strong>Pedido #${order.id} · ${esc(order.cliente_nombre)}</strong><small>${esc(order.nombre_evento)} · ${displayDate(order.fecha_evento)}</small></span><span class="finance-order-metrics"><span><small>Ingreso</small><strong>${money(received)}</strong></span><span><small>Gastos</small><strong>${money(spent)}</strong></span><strong class="financial-result ${net>0?'positive':net<0?'negative':''}"><small>${balanceLabel(net)}</small>${money(net)}</strong></span><span class="finance-chevron" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></summary><div class="finance-order-body"><h3>Información del pedido</h3>
     ${table(['Nombre del cliente','Tipo de evento','Fecha del evento','N.º de pedido'],`<tr><td>${esc(order.cliente_nombre)}</td><td>${esc(order.nombre_evento)}</td><td>${displayDate(order.fecha_evento)}</td><td>#${order.id}</td></tr>`)}
     <h3>Desglose de ingresos</h3>${table(['Ingreso recibido (MXN)','Fecha de pago registrado','Método'],income.map(item=>`<tr><td>${money(item.monto)}</td><td>${displayDate(item.fecha_pago)}</td><td>${esc(item.metodo)}</td></tr>`).join(''))}
     <h3>Desglose de gastos</h3>${table(['Gasto del pedido (MXN)','Fecha de gasto registrado'],expenses.map(item=>`<tr><td>${esc(item.concepto)} · ${money(item.importe_periodo)}</td><td>${displayDate(item.fecha_inicio)}</td></tr>`).join(''))}
@@ -1386,13 +1388,15 @@ function brandedPdfDocument(doc,title,sections,subtitle='') {
   const ink='#3F222B',accent='#7A1E3C',border='#EBCBD4',cream='#FFF8F3',blush='#FCE8EE';
   const left=42,width=doc.page.width-84,bottom=doc.page.height-55;
   let page=0,y=0;
-  doc.registerFont('Brand',`${process.cwd()}/fonts/DMSans-Regular.ttf`);
-  doc.registerFont('Brand Bold',`${process.cwd()}/fonts/DMSans-Bold.ttf`);
+  const regular=`${process.cwd()}/fonts/DMSans-Regular.ttf`,bold=`${process.cwd()}/fonts/DMSans-Bold.ttf`;
+  const logo=`${process.cwd()}/img/sello-etiqueta-frambuesa.png`;
+  doc.registerFont('Brand',existsSync(regular)?regular:'Helvetica');
+  doc.registerFont('Brand Bold',existsSync(bold)?bold:'Helvetica-Bold');
   const clean=value=>String(value??'').normalize('NFC').replace(/Ð/g,'');
   function header(heading,sub){
     page++;
     doc.rect(0,0,doc.page.width,doc.page.height).fill(cream);
-    doc.image(`${process.cwd()}/img/sello-etiqueta-frambuesa.png`,left,36,{fit:[47,47]});
+    if(existsSync(logo))doc.image(logo,left,36,{fit:[47,47]});
     doc.font('Times-Roman').fontSize(page===1||heading!==title?26:19).fillColor(accent).text(heading,left+60,39,{width:width-60});
     if(sub)doc.font('Brand').fontSize(11).fillColor(ink).text(sub,left+60,70,{width:width-60});
     doc.moveTo(left,92).lineTo(left+width,92).strokeColor(border).stroke();
@@ -1621,7 +1625,7 @@ export default async function handler(req,res) {
   } catch(error) {
     const path=String(req.url||'').split('?')[0];
     if (/(?:_pdf|comprobante_pago)\.php$/.test(path) || (path==='/admin/cotizaciones.php' && new URLSearchParams(String(req.url).split('?')[1]).has('pdf'))) {
-      console.error('[pdf] generation failed',{path,code:error.code||error.name});
+      console.error('[pdf] generation failed',{path,code:error.code||error.name,stack:String(error.stack||"").split("\n").slice(1,5).join("\n")});
       return html(res,layout('PDF no disponible','<div class="card"><h1>No se pudo generar el PDF</h1><p>Intenta abrir el documento nuevamente. Si tu sesión terminó, vuelve a iniciar sesión.</p><a class="btn btn-primary" href="">Reintentar</a></div>'),500,{'Cache-Control':'private, no-store'});
     }
     console.error('[admin] request failed',error);
