@@ -46,7 +46,8 @@ const secret = () => process.env.SESSION_SECRET || 'development-only-change-me';
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#039;' }[c]));
 const money = (value) => `${Number(value || 0).toLocaleString("es-MX", {style: "currency", currency: "MXN"})} MXN`;
 const sqlDate = (value) => value ? new Date(value).toISOString().slice(0, 10) : '';
-const displayDate = (value) => value ? new Date(`${sqlDate(value)}T12:00:00`).toLocaleDateString('es-MX', { day:'2-digit', month:'long', year:'numeric' }) : 'Sin fecha';
+const capitalizeMonth = value => value.replace(/(^| de )([a-záéíóú])/u, (_, prefix, initial) => prefix + initial.toUpperCase());
+const displayDate = (value) => value ? capitalizeMonth(new Date(`${sqlDate(value)}T12:00:00`).toLocaleDateString('es-MX', { day:'2-digit', month:'long', year:'numeric' })) : 'Sin fecha';
 const displayTime = (value) => { const match=String(value || '').match(/^(\d{1,2}):(\d{2})/); if (!match) return 'Sin hora'; const date=new Date(2000,0,1,Number(match[1]),Number(match[2])); return date.toLocaleTimeString('es-MX',{hour:'numeric',minute:'2-digit'}); };
 const deliveryDateTimeInput = (dateValue,timeValue) => dateValue ? `${sqlDate(dateValue)}T${String(timeValue||'00:00').slice(0,5)}` : '';
 const displayDeliveryDateTime = (dateValue,timeValue) => dateValue ? `${displayDate(dateValue)} · ${displayTime(timeValue)}` : 'Sin fecha y hora';
@@ -700,11 +701,13 @@ async function quotesPage(req,res,url) {
       const customer=pick(['Nombre del cliente','Correo electrónico']);
       if(phone)customer.splice(1,0,['Teléfono',phone]);
       const expiry=displayDate(selected.vence);
+      const design=await pdfDesignImage(orderDesignImage({get:key=>key==='diseno_imagen_data'?data.diseno:null})?.data);
       return writeBrandedPdf(res,`Cotización #${id}`,`Cotizacion-${id}.pdf`,[
         {title:'Datos del cliente',fields:customer},
         {title:'Evento y entrega',fields:pick(['Evento','Fecha y hora del evento','Fecha y hora de entrega','Fecha programada de liquidación'])},
         {title:'Producto solicitado',fields:pick(['Pastel o postre']),lines:[data.descripcion,data.adicionales? 'Servicios adicionales: '+data.adicionales:'',data.notas?'Notas: '+data.notas:''].filter(Boolean)},
-        {title:'Resumen económico',fields:[...(Number(data.descuento)>0?[['Descuento',money(data.descuento)]]:[]),['Total',money(data.total)]]}
+        {title:'Resumen económico',fields:[...(Number(data.descuento)>0?[['Descuento',money(data.descuento)]]:[]),['Total',money(data.total)]]},
+        ...(design?[{title:'Foto del diseño',image:design}]:[])
       ],false,`Válida hasta el ${expiry}`);
     }
     const contract=data.pedido_id?`<a class="btn btn-secondary" href="/admin/ver_pedido.php?id=${Number(data.pedido_id)}">Ver pedido contratado</a>`:
@@ -1009,15 +1012,41 @@ function receiptLink(id) {
   return `<a class="btn receipt-primary" href="/admin/comprobante_pago.php?id=${Number(id)}" target="_blank" rel="noopener">Ver Comprobante</a>`;
 }
 
+function pesosInWords(amount) {
+  const small='cero un dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete dieciocho diecinueve veinte veintiún veintidós veintitrés veinticuatro veinticinco veintiséis veintisiete veintiocho veintinueve'.split(' ');
+  const tens=['','','','treinta','cuarenta','cincuenta','sesenta','setenta','ochenta','noventa'];
+  const hundreds=['','ciento','doscientos','trescientos','cuatrocientos','quinientos','seiscientos','setecientos','ochocientos','novecientos'];
+  function words(n) {
+    if(n<30)return small[n];
+    const remainder=(base,separator=' ')=>n%base?separator+words(n%base):'';
+    if(n<100)return tens[Math.floor(n/10)]+remainder(10,' y ');
+    if(n<1000)return n===100?'cien':hundreds[Math.floor(n/100)]+remainder(100);
+    if(n<1_000_000)return (n<2000?'mil':words(Math.floor(n/1000))+' mil')+remainder(1000);
+    return (n<2_000_000?'un millón':words(Math.floor(n/1_000_000))+' millones')+remainder(1_000_000);
+  }
+  const cents=Math.round(Number(amount)*100),pesos=Math.floor(cents/100);
+  const noun=pesos===1?' peso':pesos&&pesos%1_000_000===0?' de pesos':' pesos';
+  return capitalizeMonth(words(pesos))+noun+' '+String(cents%100).padStart(2,'0')+'/100 MXN';
+}
+
 async function paymentReceipt(res,url) {
-  const payment=await one(`SELECT pa.id,pa.monto,pa.metodo,pa.fecha_pago,p.id pedido,p.nombre_evento,
-    COALESCE(p.cliente_nombre_snapshot,CONCAT_WS(' ',c.nombre,c.apellidos)) cliente
-    FROM pagos pa JOIN pedidos p ON p.id=pa.pedido_id LEFT JOIN clientes c ON c.id=p.cliente_id WHERE pa.id=?`,[Number(url.searchParams.get('id'))||0]);
-  if(!payment) return send(res,404,'No se encontró el pago.');
-  return writeBrandedPdf(res,`Comprobante de pago #${payment.id}`,`Comprobante-${payment.id}.pdf`,[
-    {title:'Información del pedido',lines:[`Cliente: ${payment.cliente}`,`Pedido #${payment.pedido} · ${payment.nombre_evento||'Evento'}`]},
-    {title:'Pago recibido',lines:[money(payment.monto),`Método: ${payment.metodo}`,displayDate(payment.fecha_pago)]}
-  ],true);
+  const payment=await one('SELECT id,pedido_id,monto,metodo,fecha_pago FROM pagos WHERE id=?',[Number(url.searchParams.get('id'))||0]);
+  const order=payment&&await loadOrder(payment.pedido_id);
+  if(!order)return send(res,404,'No se encontró el pago.');
+  const total=Number(order.precio_final)||0,paid=Number(order.pagado)||0;
+  const balance=Number(order.cancelado)?0:Math.max(0,Math.round((total-paid)*100)/100);
+  const format=value=>{
+    const [date,time]=String(value||'').split(/[ T]/);
+    return displayDeliveryDateTime(date,time);
+  };
+  const title='Comprobante de pago';
+  return writeBrandedPdf(res,title,'Comprobante-'+payment.id+'.pdf',[
+    {title:'Pago recibido',highlight:[money(payment.monto),pesosInWords(payment.monto),Number(order.cancelado)?'Pedido cancelado':balance?'Pago parcial':'Pedido liquidado']},
+    {title:'Datos del pedido',fields:[['Cliente',order.cliente_nombre],['Evento',order.nombre_evento],['Fecha del evento',displayDate(order.fecha_evento)],['Pastel o postre',order.invitacion_nombre]]},
+    {title:'Detalle del pago',columns:['Fecha y hora','Método','Monto (MXN)'],rows:[[format(payment.fecha_pago),payment.metodo,money(payment.monto)]]},
+    {title:'Resumen',net:0,kpis:[['TOTAL DEL PEDIDO',money(total)],['TOTAL PAGADO',money(paid)],['SALDO PENDIENTE',money(balance)]]},
+    {title:'Gracias por tu compra',lines:balance&&order.fecha_liquidacion?['Fecha límite de liquidación: '+format(order.fecha_liquidacion)]:[]}
+  ],true,'Folio #'+payment.id+' · Pedido #'+order.id);
 }
 
 async function paymentHistoryPage(req, res, url) {
@@ -1303,7 +1332,7 @@ async function financialData(year,month=null) {
     const monthStart=`${key}-01`,date=new Date(`${key}-01T12:00:00`);date.setMonth(date.getMonth()+1,0);
     const monthEnd=date.toISOString().slice(0,10),income=incomeMap.get(key)||0;
     const expense=expenses.reduce((sum,item)=>sum+expenseAmountForPeriod(item,monthStart,monthEnd),0);
-    return {key,label:new Date(`${key}-15T12:00:00`).toLocaleDateString('es-MX',{month:'long',year:'numeric'}),income,expense,net:income-expense};
+    return {key,label:capitalizeMonth(new Date(`${key}-15T12:00:00`).toLocaleDateString('es-MX',{month:'long',year:'numeric'})),income,expense,net:income-expense};
   });
   const expenseDetails=expenses.map(expense=>({...expense,importe_periodo:expenseAmountForPeriod(expense,start,end)})).filter(expense=>expense.importe_periodo>0);
   return {year,month,start,end,rows,expenses,paymentDetails,expenseDetails,totalIncome:rows.reduce((s,r)=>s+r.income,0),totalExpense:rows.reduce((s,r)=>s+r.expense,0),get net(){return this.totalIncome-this.totalExpense}};
@@ -1392,6 +1421,18 @@ async function financesPage(req,res,url,current) {
   html(res,layout('Finanzas',content+orderChoices+originScript+'<script src="/finance-expenses.js" defer></script>',true,await unread()));
 }
 
+async function pdfDesignImage(buffer) {
+  if (!buffer?.length) return null;
+  try {
+    const {default: sharp}=await import('sharp');
+    return await sharp(buffer,{limitInputPixels:40_000_000}).rotate()
+      .resize(1400,1400,{fit:'inside',withoutEnlargement:true}).png().toBuffer();
+  } catch (error) {
+    console.warn('No se pudo convertir la foto del diseño para PDF',error.message);
+    return null;
+  }
+}
+
 function brandedPdfDocument(doc,title,sections,subtitle='') {
   const ink='#3F222B',accent='#7A1E3C',border='#EBCBD4',cream='#FFF8F3',blush='#FCE8EE';
   const left=42,width=doc.page.width-84,bottom=doc.page.height-55;
@@ -1409,7 +1450,7 @@ function brandedPdfDocument(doc,title,sections,subtitle='') {
     if(sub)doc.font('Brand').fontSize(11).fillColor(ink).text(sub,left+60,70,{width:width-60});
     doc.moveTo(left,92).lineTo(left+width,92).strokeColor(border).stroke();
     // Keep the footer within PDFKit's writable area to avoid an implicit page break.
-    doc.font('Brand').fontSize(8).fillColor(ink).text([process.env.BUSINESS_PHONE,process.env.BUSINESS_EMAIL,`Página ${page}`].filter(Boolean).join(' · '),left,doc.page.height-53,{width,align:'center',height:10});
+    doc.font('Brand').fontSize(8).fillColor(ink).text([process.env.BUSINESS_PHONE,process.env.BUSINESS_EMAIL||'mtydulcecapricho@gmail.com',`Página ${page}`].filter(Boolean).join(' · '),left,doc.page.height-53,{width,align:'center',height:10});
     y=108;
   }
   function next(heading=title,sub='Continuación'){doc.addPage();header(heading,sub);}
@@ -1439,6 +1480,25 @@ function brandedPdfDocument(doc,title,sections,subtitle='') {
       });
       y+=72;
       if(!section.columns&&!section.fields&&!section.lines)continue;
+    }
+    if(section.highlight){
+      const [amount,inWords,status]=section.highlight;
+      doc.roundedRect(left,y,width,98,7).fillAndStroke(blush,border);
+      doc.font('Brand Bold').fontSize(10).fillColor(accent).text(section.title.toUpperCase(),left+14,y+12,{width:width-28});
+      doc.fontSize(23).text(amount,left+14,y+28,{width:width-28});
+      doc.font('Brand').fontSize(10).fillColor(ink).text(inWords,left+14,y+60,{width:width-28});
+      doc.font('Brand Bold').fillColor(accent).text(status,left+14,y+76,{width:width-28});
+      y+=112;
+      continue;
+    }
+    if(section.image){
+      const height=225;
+      if(y+height+21>bottom)next();
+      heading(section.title);
+      doc.roundedRect(left,y,width,height,7).fillAndStroke('#FFFFFF',border);
+      doc.image(section.image,left+10,y+10,{fit:[width-20,height-20],align:'center',valign:'center'});
+      y+=height+14;
+      continue;
     }
     if(y+74>bottom)next();
     if(!section.newPage)heading(section.title);
@@ -1488,7 +1548,7 @@ async function deliverPdf(res,title,filename,render,inline=false){
     doc.once('end',()=>resolve(Buffer.concat(chunks)));
     doc.once('error',reject);
   });
-  try { render(doc); } catch(error) { doc.destroy(); throw error; }
+  try { await render(doc); } catch(error) { doc.destroy(); throw error; }
   doc.end();
   const pdf=await completed;
   const ascii=filename.normalize('NFKD').replace(/[^\x20-\x7E]/g,'').replace(/["\\]/g,'');
@@ -1529,7 +1589,7 @@ async function writeFinancialPdf(res,url) {
   const annual=url.searchParams.get('periodo')==='anual';
   const year=yearKey(url.searchParams.get('anio')),month=monthKey(url.searchParams.get('mes'));
   const data=annual?await financialData(year):await financialData(month.slice(0,4),month);
-  const label=annual?`Año ${year}`:new Date(`${month}-15T12:00:00`).toLocaleDateString('es-MX',{month:'long',year:'numeric'});
+  const label=annual?`Año ${year}`:capitalizeMonth(new Date(`${month}-15T12:00:00`).toLocaleDateString('es-MX',{month:'long',year:'numeric'}));
   return deliverPdf(res,`Resumen financiero ${label}`,`Resumen financiero - ${label}.pdf`,doc=>renderFinancialPdfDocument(doc,data,label));
 }
 
@@ -1544,12 +1604,14 @@ function orderPdfTotals(order) {
   return [money(total),money(paid),money(order.cancelado?0:Math.max(0,total-paid))];
 }
 
-function renderOrderPdfDocument(doc,order) {
+async function renderOrderPdfDocument(doc,order) {
   const sections=[{title:'Datos del pedido',fields:orderPdfFields(order)}];
   if(order.caracteristicas)sections.push({title:'Descripción del pedido',lines:[order.caracteristicas]});
   if(order.services?.length)sections.push({title:'Servicios adicionales',columns:['Servicio','Importe (MXN)'],rows:order.services.map(item=>[item.nombre,money(item.precio)])});
   if(order.notas?.trim()&&order.notas.trim()!==order.caracteristicas?.trim())sections.push({title:'Notas',lines:[order.notas]});
   sections.push({title:'Resumen económico',net:0,kpis:['VALOR DEL SERVICIO','TOTAL PAGADO','SALDO PENDIENTE'].map((label,i)=>[label,orderPdfTotals(order)[i]])});
+  const design=await pdfDesignImage(order.diseno_imagen);
+  if(design)sections.push({title:'Foto del diseño',image:design});
   brandedPdfDocument(doc,'Contratación de servicio',sections,`Pedido #${order.id}`);
 }
 
