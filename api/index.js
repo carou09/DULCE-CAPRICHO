@@ -1130,11 +1130,7 @@ async function orderDetail(req, res, url) {
   if (req.method === 'POST') {
     const form = await formBody(req);
     const action = form.get('action');
-    if (action === 'save_design') {
-      const design=orderDesignImage(form);
-      if (design) await query('UPDATE pedidos SET diseno_imagen=?,diseno_imagen_mime=?,diseno_imagen_nombre=? WHERE id=?',[design.data,design.mime,design.name,id]);
-      return redirect(res,`/admin/ver_pedido.php?id=${id}`);
-    } else if (action === 'save_order') {
+    if (action === 'save_order') {
       const conn = await db().getConnection();
       try {
         await conn.beginTransaction();
@@ -1277,11 +1273,7 @@ async function orderDetail(req, res, url) {
     ? '<p class="task-banner">Tarea pendiente: termina el pedido y márcalo como listo para entrega.</p>'
     : url.searchParams.get('task') === 'delivery' && !order.invitacion_entregada ? '<p class="task-banner">Tarea pendiente: marca el pastel o postre como entregado.</p>' : '';
   const lockNotice = `${errorNotice}${taskNotice}${order.cancelado?'<p class="cancel-banner">Pedido cancelado: se conserva su información y su historial de pagos.</p>':order.entregado ? '<p class="success-banner">Pedido cerrado: la información y los pagos están protegidos contra modificaciones.</p>' : ''}`;
-  const uploadClosedDesign = (order.entregado || order.cancelado) && !order.diseno_imagen
-    ? '<form class="order-form order-image-form" method="POST"><input type="hidden" name="action" value="save_design"><label>Foto del diseño<input type="file" accept="image/*" data-order-design-file required><input type="hidden" name="diseno_imagen_data" data-order-design-data><input type="hidden" name="diseno_imagen_nombre" data-order-design-name><img data-order-design-preview alt="Vista previa del diseño" hidden></label><button class="btn receipt-primary">Adjuntar foto</button></form>'
-    : '';
   const contentWithEventTime = closedContent
-    .replace('<p>No se ha cargado una foto del diseño.</p>',uploadClosedDesign || '<p>No se ha cargado una foto del diseño.</p>')
     .replace('<div class="detail-grid single">',`${lockNotice}<div class="detail-grid single">`)
     .replace(`<div><dt>Fecha del evento</dt><dd>${displayDate(order.fecha_evento)}</dd></div>`,`<div><dt>Fecha y hora del evento</dt><dd>${displayDate(order.fecha_evento)} · ${displayTime(order.hora_evento)}</dd></div>`);
   const editPricingScript=order.entregado||order.cancelado?'':`<script>(()=>{const type=document.getElementById('edit_tipo_id'),discount=document.getElementById('edit_descuento_id'),courtesy=document.getElementById('edit_cortesia'),total=document.querySelector('#editar-pedido [name="precio_final"]'),extras=[...document.querySelectorAll('#editar-pedido [data-extra-price]')];const calc=()=>{const base=Number(type?.selectedOptions[0]?.dataset.price||0),option=discount?.selectedOptions[0],value=Number(option?.dataset.discountValue||0),reduction=option?.dataset.discountType==='porcentaje'?base*Math.min(value,100)/100:Math.min(value,base);if(total)total.value=courtesy?.checked?'0.00':(Math.max(0,base-reduction)+extras.filter(x=>x.checked).reduce((sum,x)=>sum+Number(x.dataset.extraPrice),0)).toFixed(2)};const sync=()=>{if(!courtesy)return calc();if(discount)discount.disabled=courtesy.checked;extras.forEach(item=>item.disabled=courtesy.checked);calc()};type?.addEventListener('change',calc);discount?.addEventListener('change',calc);courtesy?.addEventListener('change',sync);extras.forEach(x=>x.addEventListener('change',calc));sync()})();</script>`;
