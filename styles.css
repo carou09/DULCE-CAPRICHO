@@ -414,6 +414,27 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
 .user-dialog [data-user-panel] form { display:grid; gap:18px; margin-top:16px; }
 .user-dialog [data-user-panel] form .btn { justify-self:end; min-height:44px; }
 .user-dialog [hidden] { display:none; }
+.portal-users-grid { gap:16px; }
+.portal-users-grid .portal-user-card { display:flex; align-items:center; justify-content:space-between; gap:24px; padding:22px; min-height:104px; }
+.user-card-info { min-width:0; overflow-wrap:anywhere; }
+.user-card-info h3 { font-weight:600; margin:0; }
+.user-card-info p { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 0; }
+.portal-user-card > [data-manage-user] { flex-shrink:0; min-width:190px; }
+.user-dialog .user-dialog-header { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; padding-bottom:20px; margin-bottom:24px; border-bottom:1px solid var(--line); }
+.user-dialog-header h2 { margin:0; padding:0; border:0; }
+.user-dialog-header p { margin:12px 0 0; overflow-wrap:anywhere; }
+.user-dialog .user-close { float:none; display:grid; place-items:center; flex:0 0 44px; width:44px; height:44px; padding:0; border-radius:50%; color:#7a1e3c; border:1px solid var(--line); background:white; cursor:pointer; }
+.user-dialog .user-close:hover { background:#fce8ee; }
+.user-dialog .user-close:focus-visible { outline:2px solid #7a1e3c; outline-offset:3px; }
+.user-dialog [data-user-back]:not([hidden]) { display:flex; width:max-content; align-items:center; gap:8px; margin:20px 0; padding-inline:20px; }
+.user-dialog [data-user-panel] form label { display:grid; gap:8px; }
+.user-dialog [data-user-panel] form input:not([type=hidden]),.user-dialog [data-user-panel] select { min-height:48px; }
+.user-dialog .user-dialog-footer { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:12px; border-top:1px solid var(--line); padding-top:20px; }
+@media(max-width:600px) {
+  .portal-users-grid .portal-user-card { align-items:stretch; flex-direction:column; gap:16px; padding:20px; }
+  .portal-user-card > [data-manage-user] { align-self:flex-end; min-width:0; }
+  .user-dialog .user-dialog-footer > .btn { flex:1 1 auto; }
+}
 @media(max-width:760px){.finance-order summary .finance-chevron { width:44px; height:44px; }.user-dialog {padding:20px;}}
 .payment-actions,.finance-scope-head { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
 .finance-scope-head { justify-content:space-between; margin-bottom:16px; }
