@@ -209,6 +209,7 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
 .order-tab-panel { padding:26px; }
 .order-list { display:grid; gap:12px; }
 .order-card { display:grid; grid-template-columns:minmax(220px,1.8fr) minmax(130px,.6fr) auto; gap:20px; align-items:center; padding:20px 22px; background:#fff; border:1px solid var(--line); box-shadow:0 6px 18px rgba(92,52,48,.04); }
+.order-card-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 .order-card h3 { margin:5px 0 2px; font:500 1.25rem var(--serif); }
 .order-card h3 > a { color:inherit; text-decoration:none; }
 .finance-expense-dialog[data-expense-manager] { width:min(1160px,calc(100% - 24px)); padding:32px; }
@@ -426,7 +427,7 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
 .user-dialog .user-close { float:none; display:grid; place-items:center; flex:0 0 44px; width:44px; height:44px; padding:0; border-radius:50%; color:#7a1e3c; border:1px solid var(--line); background:white; cursor:pointer; }
 .user-dialog .user-close:hover { background:#fce8ee; }
 .user-dialog .user-close:focus-visible { outline:2px solid #7a1e3c; outline-offset:3px; }
-.user-dialog [data-user-back]:not([hidden]) { display:flex; width:max-content; align-items:center; gap:8px; margin:20px 0; padding-inline:20px; }
+.user-dialog [data-user-back]:not([hidden]) { display:flex; width:max-content; align-items:center; gap:8px; margin:0 0 12px auto; padding-inline:20px; }
 .user-dialog [data-user-panel] form label { display:grid; gap:8px; }
 .user-dialog [data-user-panel] form input:not([type=hidden]),.user-dialog [data-user-panel] select { min-height:48px; }
 .user-dialog .user-dialog-footer { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:12px; border-top:1px solid var(--line); padding-top:20px; }
@@ -602,7 +603,7 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
   .mobile-agenda-item>div span { color:var(--muted); font-size:.75rem; }
   .mobile-agenda-item i { color:currentColor; font-size:1.6rem; font-style:normal; }
   .order-card { grid-template-columns:1fr; gap:10px; }
-  .order-card>.btn { width:100%; }
+  .order-card>.btn,.order-card-actions>.btn { width:100%; }
   .order-money { text-align:left; }
   .payment-form,.payment-registration-form,.payment-row,.payment-head { grid-template-columns:1fr; }
   .payment-head-readonly,.payment-row-readonly { grid-template-columns:1fr 1fr 1.4fr; }
