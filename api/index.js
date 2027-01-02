@@ -1036,7 +1036,8 @@ async function paymentReceipt(res,url) {
   const total=Number(order.precio_final)||0,paid=Number(order.pagado)||0;
   const balance=Number(order.cancelado)?0:Math.max(0,Math.round((total-paid)*100)/100);
   const format=value=>{
-    const [date,time]=String(value||'').split(/[ T]/);
+    const timestamp=value instanceof Date?localDateTimeInput(value):String(value||'');
+    const [,date,time]=timestamp.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/)||[];
     return displayDeliveryDateTime(date,time);
   };
   const title='Comprobante de pago';
