@@ -410,10 +410,10 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
 .finance-order summary .finance-chevron { width:40px; height:40px; padding:0; line-height:0; }
 .finance-chevron svg { display:block; }
 .finance-order summary:hover .finance-chevron { background:#f7d8e4; }
-.user-dialog { width:min(820px,calc(100% - 24px)); padding:30px; }
+.finance-expense-dialog.user-dialog { padding:18px 22px; }
 .user-close { float:right; min-height:44px; }
-.user-dialog [data-user-panel] form { display:grid; gap:18px; margin-top:16px; }
-.user-dialog [data-user-panel] form .btn { justify-self:end; min-height:44px; }
+.user-dialog [data-user-panel] form { display:grid; gap:10px; margin-top:11px; }
+
 .user-dialog [hidden] { display:none; }
 .portal-users-grid { gap:16px; }
 .portal-users-grid .portal-user-card { display:flex; align-items:center; justify-content:space-between; gap:24px; padding:22px; min-height:104px; }
@@ -421,22 +421,27 @@ label small { color:var(--muted); font-size:.68rem; font-weight:400; }
 .user-card-info h3 { font-weight:600; margin:0; }
 .user-card-info p { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 0; }
 .portal-user-card > [data-manage-user] { flex-shrink:0; min-width:190px; }
-.user-dialog .user-dialog-header { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; padding-bottom:20px; margin-bottom:24px; border-bottom:1px solid var(--line); }
+.user-dialog .user-dialog-header { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px 12px; padding-bottom:11px; margin-bottom:11px; border-bottom:1px solid var(--line); }
 .user-dialog-header h2 { margin:0; padding:0; border:0; }
-.user-dialog-header p { margin:12px 0 0; overflow-wrap:anywhere; }
+.user-dialog-header > div { display:contents; }
+.user-dialog-header p { grid-column:1 / -1; grid-row:2; margin:0; overflow-wrap:anywhere; }
+.user-dialog-header .user-close { grid-column:2; grid-row:1; }
 .user-dialog .user-close { float:none; display:grid; place-items:center; flex:0 0 44px; width:44px; height:44px; padding:0; border-radius:50%; color:#7a1e3c; border:1px solid var(--line); background:white; cursor:pointer; }
 .user-dialog .user-close:hover { background:#fce8ee; }
 .user-dialog .user-close:focus-visible { outline:2px solid #7a1e3c; outline-offset:3px; }
-.user-dialog [data-user-back]:not([hidden]) { display:flex; width:max-content; align-items:center; gap:8px; margin:0 0 12px auto; padding-inline:20px; }
-.user-dialog [data-user-panel] form label { display:grid; gap:8px; }
-.user-dialog [data-user-panel] form input:not([type=hidden]),.user-dialog [data-user-panel] select { min-height:48px; }
-.user-dialog .user-dialog-footer { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:12px; border-top:1px solid var(--line); padding-top:20px; }
+.user-dialog .user-action-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px 10px; }
+.user-dialog .user-action-heading h3 { margin:0; }
+.user-dialog [data-user-back]:not([hidden]) { display:flex; align-items:center; gap:8px; margin-inline-start:auto; padding-inline:20px; }
+.user-dialog [data-user-panel] form label { display:grid; gap:5px; }
+.user-dialog [data-user-panel] form input:not([type=hidden]),.user-dialog [data-user-panel] select { box-sizing:border-box; height:44px; min-height:44px; padding-block:0; }
+.user-dialog .user-dialog-footer { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:9px; border-top:1px solid var(--line); margin-top:1px; padding-top:11px; }
+.user-dialog .user-dialog-footer > .btn { min-height:42px; height:42px; padding-block:0; }
 @media(max-width:600px) {
   .portal-users-grid .portal-user-card { align-items:stretch; flex-direction:column; gap:16px; padding:20px; }
   .portal-user-card > [data-manage-user] { align-self:flex-end; min-width:0; }
-  .user-dialog .user-dialog-footer > .btn { flex:1 1 auto; }
+
 }
-@media(max-width:760px){.finance-order summary .finance-chevron { width:44px; height:44px; }.user-dialog {padding:20px;}}
+@media(max-width:760px){.finance-order summary .finance-chevron { width:44px; height:44px; }}
 .payment-actions,.finance-scope-head { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
 .finance-scope-head { justify-content:space-between; margin-bottom:16px; }
 .finance-scope-head h2 { margin:0; }

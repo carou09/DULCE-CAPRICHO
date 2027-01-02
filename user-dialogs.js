@@ -15,6 +15,7 @@ document.querySelectorAll('[data-manage-user]').forEach(trigger=>{
     const button=event.target.closest('[data-user-action]');
     if(!button)return;
     const panel=panels.find(item=>item.dataset.userPanel===button.dataset.userAction);
+    panel.querySelector('.user-action-heading').append(back);
     options.hidden=true;back.hidden=false;panel.hidden=false;
     panel.querySelector('input:not([type=hidden]),select')?.focus();
   });
