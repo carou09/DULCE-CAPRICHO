@@ -665,9 +665,10 @@ async function quotesPage(req,res,url) {
   const id = Number(url.searchParams.get('id'));
   const selected = id ? await one('SELECT datos,DATE_ADD(creada,INTERVAL 7 DAY) vence, NOW()>=DATE_ADD(creada,INTERVAL 7 DAY) vencida FROM cotizaciones WHERE id=?',[id]) : null;
   const data = selected ? JSON.parse(selected.datos) : null;
-  const quotes = await query(`SELECT id,JSON_EXTRACT(datos,'$.pedido_id') pedido_id,CONCAT_WS(' ',JSON_UNQUOTE(JSON_EXTRACT(datos,'$.cliente')),JSON_UNQUOTE(JSON_EXTRACT(datos,'$.apellidos'))) cliente,
+  if (data?.pedido_id) return redirect(res,`/admin/ver_pedido.php?id=${Number(data.pedido_id)}`);
+  const quotes = await query(`SELECT id,CONCAT_WS(' ',JSON_UNQUOTE(JSON_EXTRACT(datos,'$.cliente')),JSON_UNQUOTE(JSON_EXTRACT(datos,'$.apellidos'))) cliente,
     JSON_UNQUOTE(JSON_EXTRACT(datos,'$.producto')) producto,
-    JSON_UNQUOTE(JSON_EXTRACT(datos,'$.total')) total FROM cotizaciones ORDER BY id DESC LIMIT 100`);
+    JSON_UNQUOTE(JSON_EXTRACT(datos,'$.total')) total FROM cotizaciones WHERE JSON_EXTRACT(datos,'$.pedido_id') IS NULL ORDER BY id DESC LIMIT 100`);
   const controls = fields.map(([key,label,type])=>key==='email'?`<div class="client-email-field quote-email"><label class="client-form-field"><span>Correo electrónico</span><input type="email" name="email" value="${esc(draft.email)}" placeholder="Correo electrónico" autocomplete="email"></label><label class="client-no-email"><input type="checkbox" name="sin_email" value="1" ${editing&&!draft.email?'checked':''}><span><b>Cliente sin correo electrónico</b><small>Podrás registrar el cliente únicamente con su teléfono.</small></span></label></div>`:`<label>${label}${key==='producto'
     ? `<input name="producto" list="quote-products" value="${esc(draft.producto)}" required><datalist id="quote-products">${products.map(item=>`<option value="${esc(item.nombre)}"></option>`).join('')}</datalist>`
     : key==='adicionales' ? `<input type="search" data-service-search placeholder="Buscar servicio"><div class="check-grid">${services.map(item=>`<label data-quote-service><input type="checkbox" name="servicio" value="${item.id}" data-price="${Number(item.precio)}" ${draft.servicios?.some(service=>service.id===item.id)?'checked':''}>${esc(item.nombre)}</label>`).join('')}</div>`
